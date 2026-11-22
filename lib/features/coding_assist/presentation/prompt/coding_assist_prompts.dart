@@ -15,15 +15,29 @@ String _customOr(
 
 /// 自動検証の失敗ログを、既存のエラー解析指示つきで Agent に渡す。
 /// チャット上の先頭は `【自動検証 n/3】flutter analyze` のようになる。
+///
+/// [history] は2回目以降に添える、前回までの修正と直っていないエラー
+/// （`CodingFailureMemory.verifyHistoryNote`）。見出し行のすぐ下に置く。
 String codingAssistAutoVerifyFixPrompt({
   required int setNumber,
   required int maxSets,
   required String commandLabel,
   required String log,
   bool bodiesSupplied = false,
+  String history = '',
+  String webEvidence = '',
 }) {
   final header = '【自動検証 $setNumber/$maxSets】$commandLabel';
-  return '$header\n${codingAssistErrorAnalyzePrompt(log, omitReadFile: true, bodiesSupplied: bodiesSupplied)}';
+  final note = history.trim();
+  final evidence = webEvidence.trim();
+  final head = note.isEmpty ? header : '$header\n$note\n';
+  final body = codingAssistErrorAnalyzePrompt(
+    log,
+    omitReadFile: true,
+    bodiesSupplied: bodiesSupplied,
+  );
+  if (evidence.isEmpty) return '$head\n$body';
+  return '$head\n$evidence\n\n$body';
 }
 
 /// ＋メニュー「テストを実行」の印。再実行でも検証を始める判定に使う。

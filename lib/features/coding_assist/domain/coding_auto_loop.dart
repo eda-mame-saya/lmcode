@@ -50,11 +50,16 @@ abstract final class CodingAutoLoop {
 
   static const _minCommandChars = 40;
 
+  /// [seenBefore] は、直前より前に同じ実行があったか。
+  ///
+  /// 直前との比較だけでは、A → B → A と2つの実行を行き来する繰り返しを
+  /// 見逃す。呼び出し側が人の送信以降の実行を覚えておき、ここで渡す。
   static CodingAutoLoopObservation observe({
     required int relocationsUsed,
     required CodingAutoExecution? previous,
     required CodingAutoExecution current,
     int maxRelocations = CodingAutoLoop.maxRelocations,
+    bool seenBefore = false,
   }) {
     if (current.signature.isEmpty) {
       return CodingAutoLoopObservation(
@@ -62,7 +67,9 @@ abstract final class CodingAutoLoop {
         memory: previous,
       );
     }
-    if (previous != null && previous.signature == current.signature) {
+    final sameAsPrevious =
+        previous != null && previous.signature == current.signature;
+    if (sameAsPrevious || seenBefore) {
       final repeated = relocationsUsed >= maxRelocations;
       return CodingAutoLoopObservation(
         action: repeated

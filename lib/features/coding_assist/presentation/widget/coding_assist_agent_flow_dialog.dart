@@ -21,8 +21,19 @@ CodingAgentFlowInput _agentFlowInputFrom(CodingAssistState state) {
   final kind = state.index?.kind ?? CodingWorkspaceKind.generic;
   final system = CodingPatternProfiles.systemFor(kind);
   final level = state.patternSelection.levelOf(system);
+  final profile = CodingPatternProfiles.of(system, level);
   final harness = state.harness;
   final auto = state.localLlm.codingAutoApplyPatches;
+  final caps = CodingRetrieveCapabilities.resolve(
+    webMode: profile.webMode,
+    ragDepth: profile.ragDepth,
+    userDocsEnabled: state.webLibraryDocsEnabled,
+    userCommunityEnabled: state.webCommunitySearchEnabled,
+    allowOutboundErrorLogs: state.outboundErrorLogsEnabled,
+    forceDocs: state.appliedPromptActions.contains(
+      CodingPromptAction.fetchLatestDocs,
+    ),
+  );
   return CodingAgentFlowInput(
     actions: state.appliedPromptActions,
     draft: state.draft,
@@ -30,7 +41,7 @@ CodingAgentFlowInput _agentFlowInputFrom(CodingAssistState state) {
     kind: kind,
     autoApply: auto,
     autoAllowReadFile: state.localLlm.codingAutoAllowReadFile,
-    webLibraryDocs: state.webLibraryDocsEnabled,
+    webLibraryDocs: caps.docs,
     // 自動実行 ON の往復上限は OFF／ON の大きい方（bloc の `maxSteps` と同じ）。
     maxRounds: auto && harness.maxAgentStepsAuto > harness.maxAgentSteps
         ? harness.maxAgentStepsAuto
@@ -39,6 +50,10 @@ CodingAgentFlowInput _agentFlowInputFrom(CodingAssistState state) {
     maxReproposals: harness.maxAutoReproposals,
     readFilesPerBatch: harness.readFilesPerBatch,
     patternLabel: '${system.label}・${level.label}',
+    webModeLabel: profile.webMode.label,
+    ragDepthLabel: profile.ragDepth.label,
+    communitySearch: caps.community,
+    failDrivenWeb: caps.failDrivenWeb,
   );
 }
 
@@ -65,6 +80,8 @@ class _CodingAgentFlowDialog extends StatelessWidget {
               p.localLlm.codingAutoAllowReadFile !=
                   c.localLlm.codingAutoAllowReadFile ||
               p.webLibraryDocsEnabled != c.webLibraryDocsEnabled ||
+              p.webCommunitySearchEnabled != c.webCommunitySearchEnabled ||
+              p.outboundErrorLogsEnabled != c.outboundErrorLogsEnabled ||
               p.harness != c.harness ||
               p.patternSelection != c.patternSelection,
           builder: (context, state) {

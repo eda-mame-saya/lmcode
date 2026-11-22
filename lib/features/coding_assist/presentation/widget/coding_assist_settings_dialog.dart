@@ -42,6 +42,8 @@ class _CodingAssistSettingsDialog extends StatelessWidget {
               p.localLlm.codingAutoAllowReadFile !=
                   c.localLlm.codingAutoAllowReadFile ||
               p.webLibraryDocsEnabled != c.webLibraryDocsEnabled ||
+              p.webCommunitySearchEnabled != c.webCommunitySearchEnabled ||
+              p.outboundErrorLogsEnabled != c.outboundErrorLogsEnabled ||
               p.autoSleepSettings != c.autoSleepSettings ||
               p.isGenerating != c.isGenerating ||
               p.isLlmBusy != c.isLlmBusy,
@@ -218,7 +220,7 @@ class _CodingAssistSettingsDialog extends StatelessWidget {
                   title: const Text('版付きライブラリ docs'),
                   subtitle: Text(
                     state.webLibraryDocsEnabled
-                        ? 'ローカル依存を優先し、不足時のみネットから README 等を取得'
+                        ? 'ローカル依存を優先し、不足時のみネットから README 等を取得（パターンの web_mode 天井内）'
                         : '無効。hover／定義ジャンプ／ローカル調査のみ',
                   ),
                   value: state.webLibraryDocsEnabled,
@@ -226,6 +228,36 @@ class _CodingAssistSettingsDialog extends StatelessWidget {
                       ? null
                       : (v) => context.read<CodingAssistBloc>().add(
                           CodingAssistWebLibraryDocsChanged(v),
+                        ),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('コミュニティ検索（許可リスト）'),
+                  subtitle: Text(
+                    state.webCommunitySearchEnabled
+                        ? 'Stack Overflow／GitHub Issues のみ。パターンが Docs＋コミュニティ等のとき有効'
+                        : '無効。公式 Docs／ローカルのみ',
+                  ),
+                  value: state.webCommunitySearchEnabled,
+                  onChanged: busy
+                      ? null
+                      : (v) => context.read<CodingAssistBloc>().add(
+                          CodingAssistWebCommunitySearchChanged(v),
+                        ),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('エラーログを外に送る'),
+                  subtitle: Text(
+                    state.outboundErrorLogsEnabled
+                        ? '正規化後の要約のみ外向き検索に載せられる（生ログは送らない）'
+                        : '既定: ローカルのみ。organize_error_log は端末内で利用可',
+                  ),
+                  value: state.outboundErrorLogsEnabled,
+                  onChanged: busy
+                      ? null
+                      : (v) => context.read<CodingAssistBloc>().add(
+                          CodingAssistOutboundErrorLogsChanged(v),
                         ),
                 ),
                 ListTile(

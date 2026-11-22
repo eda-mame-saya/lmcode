@@ -368,6 +368,24 @@ final class CodingAssistWebLibraryDocsChanged extends CodingAssistEvent {
   List<Object?> get props => [enabled];
 }
 
+/// 許可リスト型コミュニティ検索の ON/OFF（パターン天井の内側）。
+final class CodingAssistWebCommunitySearchChanged extends CodingAssistEvent {
+  const CodingAssistWebCommunitySearchChanged(this.enabled);
+  final bool enabled;
+
+  @override
+  List<Object?> get props => [enabled];
+}
+
+/// エラーログ（正規化後）の外向き送信許可。既定 OFF。
+final class CodingAssistOutboundErrorLogsChanged extends CodingAssistEvent {
+  const CodingAssistOutboundErrorLogsChanged(this.enabled);
+  final bool enabled;
+
+  @override
+  List<Object?> get props => [enabled];
+}
+
 /// 自動実行後のスリープ設定。開始は自動実行が始まったとき。
 final class CodingAssistAutoSleepSettingsChanged extends CodingAssistEvent {
   const CodingAssistAutoSleepSettingsChanged(this.settings);

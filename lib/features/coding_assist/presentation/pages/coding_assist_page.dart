@@ -31,6 +31,7 @@ import '../../domain/coding_harness_settings.dart';
 import '../../domain/coding_agent_flow.dart';
 import '../../domain/coding_agent_progress.dart';
 import '../../domain/coding_pattern.dart';
+import '../../domain/coding_retrieve_policy.dart';
 import '../../domain/coding_dart_definition.dart';
 import '../../domain/coding_editor_file_link.dart';
 import '../../domain/coding_editor_split.dart';

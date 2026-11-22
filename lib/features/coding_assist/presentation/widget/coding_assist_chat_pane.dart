@@ -255,8 +255,7 @@ class _ChatPane extends StatelessWidget {
                           ((state.isGenerating ||
                                   state.generationTrace.trim().isNotEmpty)
                               ? 1
-                              : 0) +
-                          state.pendingPatches.length,
+                              : 0),
                       itemBuilder: (context, i) {
                         final msgCount = state.messages.length;
                         if (i < msgCount) {
@@ -280,31 +279,24 @@ class _ChatPane extends StatelessWidget {
                                 ),
                           );
                         }
-                        var idx = i - msgCount;
-                        final showGenLog =
-                            state.isGenerating ||
-                            state.generationTrace.trim().isNotEmpty;
-                        if (showGenLog) {
-                          if (idx == 0) {
-                            return _GenerationProgressFold(
-                              isGenerating: state.isGenerating,
-                              statusMessage: state.isGenerating
-                                  ? (state.agentStatusMessage ?? '生成中…')
-                                  : '直前の生成ログ',
-                              generationTrace: state.generationTrace,
-                              streamingText: state.streamingText,
-                            );
-                          }
-                          idx -= 1;
-                        }
-                        return _PatchCard(
-                          patch: state.pendingPatches[idx],
-                          onReplaceSelection: onReplaceSelectionWithProposal,
-                          onInsertAtCursor: onInsertAtCursorWithProposal,
+                        return _GenerationProgressFold(
+                          isGenerating: state.isGenerating,
+                          statusMessage: state.isGenerating
+                              ? (state.agentStatusMessage ?? '生成中…')
+                              : '直前の生成ログ',
+                          generationTrace: state.generationTrace,
+                          streamingText: state.streamingText,
                         );
                       },
                     ),
             ),
+            if (!historyOpen)
+              _PatchCardListFold(
+                threadId: state.thread?.id,
+                patches: state.pendingPatches,
+                onReplaceSelection: onReplaceSelectionWithProposal,
+                onInsertAtCursor: onInsertAtCursorWithProposal,
+              ),
             if (!historyOpen)
               Padding(
                 padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),

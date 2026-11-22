@@ -16,14 +16,24 @@ import '../../../generative_ai/data/local_llm_client.dart';
 import '../../../generative_ai/data/local_llm_server_launcher.dart';
 import '../../../generative_ai/data/strata_server_launcher.dart';
 import '../../../generative_ai/domain/ai_generation_progress.dart';
+import '../../data/coding_community_search_fetcher.dart';
 import '../../data/coding_flutter_verify_runner.dart';
 import '../../data/coding_library_docs_fetcher.dart';
+import '../../data/coding_local_rag_store.dart';
+import '../../data/coding_registry_api_checker.dart';
 import '../../data/coding_system_sleeper.dart';
 import '../../data/flutter_sdk_resolver.dart';
 import '../../domain/coding_add_file_conflict.dart';
 import '../../domain/coding_agent_tools.dart';
 import '../../domain/coding_auto_loop.dart';
+import '../../domain/coding_community_search.dart';
+import '../../domain/coding_error_log_organize.dart';
+import '../../domain/coding_fail_driven_web.dart';
+import '../../domain/coding_failure_memory.dart';
 import '../../domain/coding_generation_repeat.dart';
+import '../../domain/coding_local_rag.dart';
+import '../../domain/coding_registry_api.dart';
+import '../../domain/coding_tool_loop_guard.dart';
 import '../../domain/coding_auto_sleep.dart';
 import '../../domain/coding_api_context_builder.dart';
 import '../../domain/coding_context_estimator.dart';
@@ -34,6 +44,7 @@ import '../../domain/coding_harness_settings.dart';
 import '../../data/datasources/coding_ui_settings_local_datasource.dart';
 import '../../domain/coding_agent_progress.dart';
 import '../../domain/coding_pattern.dart';
+import '../../domain/coding_retrieve_policy.dart';
 import '../../domain/coding_patch.dart';
 import '../../domain/coding_verify_next_steps.dart';
 import '../../domain/coding_path_resolver.dart';
@@ -122,6 +133,8 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       _onAgentAutoAllowReadFileChanged,
     );
     on<CodingAssistWebLibraryDocsChanged>(_onWebLibraryDocsChanged);
+    on<CodingAssistWebCommunitySearchChanged>(_onWebCommunitySearchChanged);
+    on<CodingAssistOutboundErrorLogsChanged>(_onOutboundErrorLogsChanged);
     on<CodingAssistUiFontSizesChanged>(_onUiFontSizesChanged);
     on<CodingAssistHarnessChanged>(_onHarnessChanged);
     on<CodingAssistPatternChanged>(_onPatternChanged);
@@ -227,6 +240,9 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
   /// 人の送信以降に始めた修正セット数。自動検証の修正ターンではリセットしない。
   int _verifyFixSetsUsed = 0;
 
+  /// いまの Agent ターンが検証失敗の再修正か（A2・failContext）。
+  bool _agentTurnFailContext = false;
+
   /// 人の送信以降に自動で書けた Update／Add 件数。
   int _updatesAppliedThisCycle = 0;
 
@@ -266,8 +282,27 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
   /// 今の Agent ターンで API にだけ載せる本文。ネストした再提案が終わったら戻す。
   List<({String path, String body})> _turnPreloadReads = const [];
 
-  /// 生成中に同じ段落が続いた。ユーザーの停止とは別。
+  /// 生成中に繰り返しを見つけて切った。ユーザーの停止とは別。
   bool _repeatAbort = false;
+
+  /// [_repeatAbort] のときの、切る手前までの本文。採用できるかも持つ。
+  CodingStreamCut? _streamCut;
+
+  /// 生成中の検査を済ませた本文の長さ。毎トークンでは調べない。
+  int _streamCheckedLength = 0;
+
+  /// 人の送信以降の失敗（同じ Patch の適用失敗、検証の失敗、既に出た回答）。
+  final CodingFailureMemory _failureMemory = CodingFailureMemory();
+
+  /// 直前の検証失敗以降にディスクへ書いた相対パス。次の修正依頼の履歴に載せる。
+  final Set<String> _writtenPathsThisSet = <String>{};
+
+  /// 1回の応答で実行するツール呼び出しの上限。
+  ///
+  /// 運用パターンの読取バッチに連動（軽快は短く）。読取バッチよりは小さくしない。
+  int get _toolCallLimit => codingEffectiveToolCallLimit(
+    readFilesPerBatch: state.harness.readFilesPerBatch,
+  );
 
   /// フッターの段階表示。自動修正中は何セット目かも載せる（12 V4）。
   CodingAgentProgress _progress(CodingAgentPhase phase) => CodingAgentProgress(
@@ -289,16 +324,67 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     _autoLoopRelocations = 0;
     _lastAutoAnswer = null;
     _lastAutoCommand = null;
+    _failureMemory.clear();
+    _writtenPathsThisSet.clear();
   }
 
   bool _generationCancelled() => _cancelRequested || _repeatAbort;
 
+  void _resetStreamGuard() {
+    _repeatAbort = false;
+    _streamCut = null;
+    _streamCheckedLength = 0;
+  }
+
+  /// 生成中の本文が暴走していたら、そこで生成を切る。
+  ///
+  /// 見るのは、同じツール呼び出しの繰り返し、ツール呼び出しの出しすぎ、
+  /// 同じ行や段落の繰り返し。切る手前までの本文は [_streamCut] に残す。
   void _noteGenerationRepeat(AiGenerationProgress progress) {
     if (_repeatAbort || _cancelRequested) return;
     if (progress.phase != AiGenerationPhase.generating) return;
     final text = progress.partialText;
     if (text.isEmpty || text.startsWith('（思考中')) return;
-    if (codingGenerationRepeats(text)) _repeatAbort = true;
+    if (text.length < _streamCheckedLength) _streamCheckedLength = 0;
+    if (text.length - _streamCheckedLength < codingStreamCheckStride) return;
+    _streamCheckedLength = text.length;
+    final cut = codingStreamCut(text, toolCallLimit: _toolCallLimit);
+    if (cut == null) return;
+    _streamCut = cut;
+    _repeatAbort = true;
+  }
+
+  /// 生成を切ったとき、または生成し終えた応答に繰り返しがあるときの扱い。
+  ///
+  /// 繰り返しの手前に実行できるツールか閉じた Patch があれば、そこまでを
+  /// 応答として採用する。無ければ応答ごと破棄する。繰り返しが無ければ null。
+  ({String reply, String note, String status})? _settleRunawayReply(
+    String reply,
+  ) {
+    final cut =
+        _streamCut ?? codingStreamCut(reply, toolCallLimit: _toolCallLimit);
+    final aborted = _repeatAbort;
+    _resetStreamGuard();
+    if (cut == null) {
+      if (!aborted) return null;
+      return (
+        reply: codingGenerationRepeatDiscarded,
+        note: codingGenerationRepeatDiscarded,
+        status: '同じ内容が続いたため切りました',
+      );
+    }
+    if (cut.actionable) {
+      return (
+        reply: cut.kept,
+        note: cut.traceNote,
+        status: '${cut.reason}ため、手前までを採用しました',
+      );
+    }
+    return (
+      reply: codingGenerationRepeatDiscarded,
+      note: '（${cut.reason}ため、この応答は破棄しました）',
+      status: '${cut.reason}ため切りました',
+    );
   }
 
   List<Map<String, String>> _withPreloadReads(
@@ -330,6 +416,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     String? root, {
     CodingWorkspaceIndex? index,
     CodingHarnessSettings? harness,
+    bool? failContext,
   }) {
     final limits = harness ?? state.harness;
     final resolved = index ?? state.index;
@@ -345,10 +432,46 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         ..writeln()
         ..writeln(CodingWorkspaceKindDetect.symbolToolsFor(kind).trim());
     }
-    if (state.webLibraryDocsEnabled) {
+    final caps = _retrieveCapabilities(
+      forceDocs: state.appliedPromptActions.contains(
+        CodingPromptAction.fetchLatestDocs,
+      ),
+      failContext: failContext ?? _agentTurnFailContext,
+    );
+    if (caps.failDrivenActive) {
       buf
         ..writeln()
-        ..writeln(CodingWorkspaceKindDetect.libraryDocsToolsFor().trim());
+        ..writeln(
+          '【失敗駆動】検証失敗の再修正。渡された事例検索の引用を優先し、'
+          '足りなければ search_community／fetch_library_docs を使ってよい。'
+          '検索に失敗してもローカル調査で続行する。',
+        );
+    }
+    if (caps.docs) {
+      buf
+        ..writeln()
+        ..writeln(CodingWorkspaceKindDetect.libraryDocsToolsFor().trim())
+        ..writeln()
+        ..writeln(codingRegistryApiToolPromptBuiltIn.trim());
+    }
+    if (caps.community) {
+      buf
+        ..writeln()
+        ..writeln(codingCommunitySearchToolPromptBuiltIn.trim());
+    }
+    // エラーログ整理は常に端末内で使える（外向きではない）。
+    buf
+      ..writeln()
+      ..writeln(codingErrorLogOrganizeToolPromptBuiltIn.trim());
+    if (caps.localWorkspace) {
+      buf
+        ..writeln()
+        ..writeln(codingLocalRetrieveToolPromptBuiltIn.trim());
+    }
+    if (caps.localMemos) {
+      buf
+        ..writeln()
+        ..writeln(codingUpstreamMemoToolPromptBuiltIn.trim());
     }
     if (root != null && root.isNotEmpty) {
       buf
@@ -588,6 +711,10 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         .loadAppliedPatternSystem();
     final webLibraryDocs = _uiSettingsLocalDataSource
         .loadWebLibraryDocsEnabled();
+    final webCommunitySearch = _uiSettingsLocalDataSource
+        .loadWebCommunitySearchEnabled();
+    final outboundErrorLogs = _uiSettingsLocalDataSource
+        .loadOutboundErrorLogsEnabled();
     final autoSleep = _uiSettingsLocalDataSource.loadAutoSleepSettings();
     final indentSize = _uiSettingsLocalDataSource.loadIndentSize();
     final novelSettings = _uiSettingsLocalDataSource.loadNovelSettings();
@@ -702,6 +829,8 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         patternSelection: patternSelection,
         appliedPatternSystem: appliedPatternSystem,
         webLibraryDocsEnabled: webLibraryDocs,
+        webCommunitySearchEnabled: webCommunitySearch,
+        outboundErrorLogsEnabled: outboundErrorLogs,
         autoSleepSettings: autoSleep,
         indentSize: indentSize,
         novelSettings: novelSettings,
@@ -2207,6 +2336,7 @@ $avoid$guidance
     bool recordComposerAttachments = false,
     List<CodingHistoryChip>? historyChips,
     List<({String path, String body})> preloadReads = const [],
+    bool failContext = false,
   }) async {
     final root = state.workspaceRoot;
     final thread = state.thread;
@@ -2227,6 +2357,8 @@ $avoid$guidance
     _autoCycleDepth++;
     final previousPreload = _turnPreloadReads;
     _turnPreloadReads = preloadReads;
+    final previousFailContext = _agentTurnFailContext;
+    _agentTurnFailContext = failContext;
     var autoSleepLatched = false;
     try {
       var baseMessages = thread.messages;
@@ -2367,9 +2499,22 @@ $avoid$guidance
       final openBuffers = <String, String>{
         for (final tab in state.openTabs) tab.relativePath: tab.content,
       };
-      final docsFetcher = state.webLibraryDocsEnabled
+      final caps = _retrieveCapabilities(
+        forceDocs: state.appliedPromptActions.contains(
+          CodingPromptAction.fetchLatestDocs,
+        ),
+        failContext: _agentTurnFailContext,
+      );
+      final docsFetcher = caps.docs
           ? CodingLibraryDocsFetcher(workspaceRoot: root)
           : null;
+      final communityFetcher = caps.community
+          ? CodingCommunitySearchFetcher()
+          : null;
+      final registryChecker = caps.docs
+          ? CodingRegistryApiChecker(workspaceRoot: root)
+          : null;
+      final localRagStore = CodingLocalRagStore();
       final tools = CodingAgentTools(
         root,
         indexedFiles: index?.relativeFiles ?? const [],
@@ -2377,7 +2522,7 @@ $avoid$guidance
         rootLabel: index?.rootLabel,
         openBuffers: openBuffers,
         symbols: symbolIndex,
-        webLibraryDocsEnabled: state.webLibraryDocsEnabled,
+        webLibraryDocsEnabled: caps.docs,
         libraryDocsFetch: docsFetcher == null
             ? null
             : ({
@@ -2393,6 +2538,57 @@ $avoid$guidance
                   ecosystem: ecosystem,
                 );
               },
+        capabilities: caps,
+        communitySearchFetch: communityFetcher == null
+            ? null
+            : ({required String query, String channel = 'auto'}) {
+                return communityFetcher.search(query: query, channel: channel);
+              },
+        localRetrieveFetch: !caps.localWorkspace
+            ? null
+            : ({required String query}) async {
+                final indexer = CodingLocalRagIndexer(workspaceRoot: root);
+                final chunks = await indexer.build(
+                  index?.relativeFiles ?? const [],
+                );
+                return codingLocalRetrieve(query: query, chunks: chunks);
+              },
+        saveUpstreamMemo: !caps.localMemos
+            ? null
+            : ({required String title, required String body}) async {
+                final memos = await localRagStore.saveMemo(
+                  workspaceRoot: root,
+                  title: title,
+                  body: body,
+                );
+                return '保存しました（${memos.length} 件中の1件）\n'
+                    'title: $title\n---\n$body';
+              },
+        retrieveUpstreamMemo: !caps.localMemos
+            ? null
+            : ({required String query}) async {
+                final memos = await localRagStore.loadMemos(root);
+                return codingRetrieveUpstreamMemos(
+                  query: query,
+                  memos: memos,
+                );
+              },
+        registryApiCheck: registryChecker == null
+            ? null
+            : ({
+                required String library,
+                required String symbol,
+                String? version,
+                String ecosystem = 'auto',
+              }) async {
+                final result = await registryChecker.check(
+                  library: library,
+                  symbol: symbol,
+                  version: version,
+                  ecosystem: ecosystem,
+                );
+                return codingFormatRegistryApiResult(result);
+              },
         readCharLimit: state.harness.maxReadChars,
         grepHitLimit: state.harness.maxGrepHits,
         listEntryLimit: state.harness.maxListEntries,
@@ -2405,6 +2601,8 @@ $avoid$guidance
       for (final read in _turnPreloadReads) {
         tools.noteSuccessfulRead(read.path);
       }
+      // このターンで実行したツールの記録。同じ呼び出しは二度実行しない。
+      final ledger = CodingToolLedger();
       final system = _systemPromptFor(root);
       final codingSettings = state.agentChatSettings(
         strataModelId: _strataServerLauncher.resolvedModelId,
@@ -2412,8 +2610,13 @@ $avoid$guidance
       var lastStreamEmit = DateTime.fromMillisecondsSinceEpoch(0);
       // tool 実行後は必ず後続の LLM 応答が必要（無いのに完了にしない）
       var needsFollowUpAfterTools = false;
-      var repeatReadStreak = 0;
+      // 新しく分かることが無い応答（実行済みの呼び出しと既読だけ）が続いた回数。
+      var noProgressStreak = 0;
       var unclosedPatchRetried = false;
+      var registryGuardRetried = false;
+      var toolFormatRetried = false;
+      // 調査を打ち切って終えたときの、フッターの最終表示。
+      String? endStatus;
       // 思考 ON 時は長考しやすいので、短い思考指示を system に足す
       final guide = state.harness.thinkingGuideChars;
       final baseSystem = codingSettings.thinkingEnabled
@@ -2507,7 +2710,7 @@ $avoid$guidance
             ),
           );
 
-          _repeatAbort = false;
+          _resetStreamGuard();
           var reply = await _localLlmClient.chatMessagesStream(
             settings: codingSettings,
             messages: apiMessages,
@@ -2540,7 +2743,7 @@ $avoid$guidance
           );
 
           if (_cancelRequested) {
-            _repeatAbort = false;
+            _resetStreamGuard();
             final partial = reply.trim();
             if (partial.isNotEmpty || needsFollowUpAfterTools) {
               final note = partial.isEmpty ? '（再生成が停止されました・応答なし）' : partial;
@@ -2558,14 +2761,18 @@ $avoid$guidance
             }
             break;
           }
-          if (_repeatAbort) {
-            _repeatAbort = false;
-            reply = codingGenerationRepeatDiscarded;
+          final settled = _settleRunawayReply(reply);
+          if (settled != null) {
+            reply = settled.reply;
             if (!emit.isDone) {
               emit(
                 state.copyWith(
                   streamingText: '',
-                  agentStatusMessage: '同じ段落が続いたため切りました',
+                  generationTrace: _appendGenerationTrace(
+                    state.generationTrace,
+                    settled.note,
+                  ),
+                  agentStatusMessage: settled.status,
                 ),
               );
             }
@@ -2593,10 +2800,64 @@ $avoid$guidance
             llmContent: reply,
           );
           messages = [...messages, assistantMsg];
+          final pendingBeforePatches = pending;
           if (parsed.patches.isNotEmpty) {
             // 調査ツールの前後で同じ Add File を繰り返してもカードは1枚。
             pending = CodingFenceParser.mergePatches(pending, parsed.patches);
             pending = await _markExistingAddFiles(pending);
+          }
+
+          // A3: 外部パッケージに無い API を使う Patch はカードにせず1回書き直させる。
+          if (!registryGuardRetried &&
+              parsed.patches.isNotEmpty &&
+              parsed.toolCalls.isEmpty &&
+              caps.docs) {
+            final misses = await _registryApiGuardMisses(
+              root,
+              parsed.patches,
+            );
+            if (misses.isNotEmpty) {
+              registryGuardRetried = true;
+              pending = pendingBeforePatches;
+              final repair = codingRegistryApiGuardRepairMessage(
+                misses: misses,
+                requestText: userMsg.requestText ?? '',
+                promptLabels: [
+                  for (final a in userMsg.fixedPrompts) a.shortLabel,
+                ],
+              );
+              messages = [
+                ...messages,
+                CodingChatMessage(
+                  role: CodingMessageRole.user,
+                  content: repair,
+                  at: DateTime.now(),
+                ),
+              ];
+              current = current.copyWith(
+                messages: messages,
+                pendingPatches: pending
+                    .where((p) => p.status != CodingPatchStatus.rejected)
+                    .toList(),
+                updatedAt: DateTime.now(),
+              );
+              if (!emit.isDone) {
+                emit(
+                  state.copyWith(
+                    thread: current,
+                    pendingPatches: current.pendingPatches,
+                    streamingText: '',
+                    generationTrace: _appendGenerationTrace(
+                      state.generationTrace,
+                      '（レジストリ／API ガード: 存在しない API のため書き直させます）\n$repair',
+                    ),
+                    agentStatusMessage: '存在しない API のため書き直しています',
+                  ),
+                );
+              }
+              needsFollowUpAfterTools = true;
+              continue;
+            }
           }
 
           // 適用済みカードは残す（却下済みのみ除外）
@@ -2633,17 +2894,19 @@ $avoid$guidance
           }
 
           if (parsed.toolCalls.isEmpty) {
-            if (autoExecute &&
-                !unclosedPatchRetried &&
+            // 閉じ忘れ／Update・Add 見出し落ちでカード 0 件なら、1回だけ書き直させる。
+            if (!unclosedPatchRetried &&
                 parsed.patches.isEmpty &&
-                codingReplyHasUnclosedPatch(reply) &&
+                codingReplyHasBrokenPatchFormat(reply) &&
                 codingMayRetryUnclosedPatch(userMsg.fixedPrompts) &&
                 codingAutoExecuteNamedPaths(
                   toolCalls: const [],
                   replyText: reply,
                 ).isEmpty) {
               unclosedPatchRetried = true;
-              final retryText = codingUnclosedPatchCloseMessage(
+              final unclosed = codingReplyHasUnclosedPatch(reply);
+              final retryText = codingBrokenPatchRepairMessage(
+                reply: reply,
                 requestText: userMsg.requestText ?? '',
                 fixedPrompts: userMsg.fixedPrompts,
               );
@@ -2665,10 +2928,54 @@ $avoid$guidance
                     thread: current,
                     generationTrace: _appendGenerationTrace(
                       state.generationTrace,
-                      '（End Patch が無いため、カードにせず書き直させます）\n$retryText',
+                      unclosed
+                          ? '（End Patch が無いため、カードにせず書き直させます）\n$retryText'
+                          : '（Update／Add File 見出しが無いため、カードにせず書き直させます）\n$retryText',
                     ),
                     streamingText: '',
-                    agentStatusMessage: 'End Patch が無いため書き直しています',
+                    agentStatusMessage: unclosed
+                        ? 'End Patch が無いため書き直しています'
+                        : 'ファイル見出しが無いため書き直しています',
+                  ),
+                );
+              }
+              needsFollowUpAfterTools = true;
+              continue;
+            }
+            // tool フェンスはあるのに1件も呼び出しとして読めない。
+            // 黙って完了にせず、1回だけ書式を直させる。
+            if (!toolFormatRetried &&
+                parsed.patches.isEmpty &&
+                codingMalformedToolFenceCount(reply) > 0 &&
+                codingAutoExecuteNamedPaths(
+                  toolCalls: const [],
+                  replyText: reply,
+                ).isEmpty) {
+              toolFormatRetried = true;
+              final repairText = codingToolFormatRepairMessage();
+              messages = [
+                ...messages,
+                CodingChatMessage(
+                  role: CodingMessageRole.tool,
+                  content: repairText,
+                  at: DateTime.now(),
+                  toolName: 'tool_format',
+                ),
+              ];
+              current = current.copyWith(
+                messages: messages,
+                updatedAt: DateTime.now(),
+              );
+              if (!emit.isDone) {
+                emit(
+                  state.copyWith(
+                    thread: current,
+                    generationTrace: _appendGenerationTrace(
+                      state.generationTrace,
+                      '（tool フェンスを読めなかったため、書き直させます）\n$repairText',
+                    ),
+                    streamingText: '',
+                    agentStatusMessage: 'ツールの書式を直させています',
                   ),
                 );
               }
@@ -2743,29 +3050,79 @@ $avoid$guidance
             break;
           }
 
-          final repeatOnly = codingToolCallsAreRepeatReads(
-            parsed.toolCalls.map(
-              (call) => (name: call.name, path: '${call.args['path'] ?? ''}'),
-            ),
+          // 同じ応答の重複、実行済みの呼び出し、上限超過は実行しない。
+          final plan = codingPlanToolBatch(
+            parsed.toolCalls,
+            ledger: ledger,
             alreadyRead: tools.hasReadPath,
+            limit: _toolCallLimit,
           );
-          repeatReadStreak = codingAdvanceRepeatReadStreak(
-            repeatReadStreak,
-            repeatOnly: repeatOnly,
+          // 既読・実行済みだけの応答に加え、grep／list_dir だけの連続も進まないとみなす。
+          final searchOnly =
+              codingIsSearchOnlyBatch(plan.execute) && parsed.patches.isEmpty;
+          noProgressStreak = codingAdvanceRepeatReadStreak(
+            noProgressStreak,
+            repeatOnly: plan.noProgress || searchOnly,
           );
-          if (autoExecute && codingRepeatReadStreakReached(repeatReadStreak)) {
+          if (codingRepeatReadStreakReached(noProgressStreak)) {
+            if (parsed.patches.isNotEmpty) {
+              // 変更案は出ている。調査の続きは捨てて、その案で進める。
+              if (!emit.isDone) {
+                emit(
+                  state.copyWith(
+                    generationTrace: _appendGenerationTrace(
+                      state.generationTrace,
+                      '（同じ調査が続いたため実行せず、変更案を採用します）',
+                    ),
+                  ),
+                );
+              }
+              needsFollowUpAfterTools = false;
+              break;
+            }
+            if (!autoExecute) {
+              final stopped = await _stopForNoProgress(
+                emit,
+                ledger: ledger,
+                plan: plan,
+                messages: messages,
+                thread: current,
+                searchOnly: searchOnly,
+              );
+              messages = stopped.messages;
+              current = stopped.thread;
+              endStatus = '同じ調査が続いたため止めました';
+              needsFollowUpAfterTools = false;
+              break;
+            }
             needsFollowUpAfterTools = true;
             if (!emit.isDone) {
               emit(
                 state.copyWith(
                   generationTrace: _appendGenerationTrace(
                     state.generationTrace,
-                    '（既読だけの read_file が$codingRepeatReadStreakLimit回続いたため、残りステップを使わず検査に入ります）',
+                    searchOnly
+                        ? '（grep／list_dir だけの応答が'
+                              '$codingRepeatReadStreakLimit回続いたため、'
+                              '残りステップを使わず検査に入ります）'
+                        : '（実行済みの呼び出しと既読の read_file だけの応答が'
+                              '$codingRepeatReadStreakLimit回続いたため、'
+                              '残りステップを使わず検査に入ります）',
                   ),
-                  agentStatusMessage: '既読の読み直しが続いたため検査します',
+                  agentStatusMessage: '同じ調査が続いたため検査します',
                 ),
               );
             }
+            final retrieved = await _openTopHitFiles(
+              emit,
+              tools: tools,
+              ledger: ledger,
+              messages: messages,
+              thread: current,
+              composerContent: userMsg.content,
+            );
+            messages = retrieved.messages;
+            current = retrieved.thread;
             final continued = await _completeReadLimitCheck(
               emit,
               tools: tools,
@@ -2777,14 +3134,17 @@ $avoid$guidance
               symbolToolsReady: symbolIndex?.isReady == true,
               requestText: userMsg.requestText ?? '',
               fixedPrompts: userMsg.fixedPrompts,
-              attachedReads: _composerFileBodies(userMsg.content),
+              attachedReads: [
+                ..._composerFileBodies(userMsg.content),
+                ...retrieved.reads,
+              ],
             );
             if (continued == null) return;
             messages = continued.messages;
             current = continued.thread;
             pending = continued.pending;
             if (continued.resumeLoop) {
-              repeatReadStreak = 0;
+              noProgressStreak = 0;
               needsFollowUpAfterTools = true;
               continue;
             }
@@ -2795,9 +3155,14 @@ $avoid$guidance
           messages = await _executeToolBatch(
             emit,
             tools,
-            parsed.toolCalls,
+            plan.execute,
             messages,
             fixedPrompts: userMsg.fixedPrompts,
+            ledger: ledger,
+            skipped: plan.skipped,
+            noProgress: plan.noProgress,
+            autoExecute: autoExecute,
+            omitReadFile: omitReadFile,
           );
           current = current.copyWith(
             messages: messages,
@@ -2815,6 +3180,17 @@ $avoid$guidance
         }
 
         if (needsFollowUpAfterTools && !_cancelRequested && autoExecute) {
+          // 検索だけでステップを使い切ったときは、ヒットしたファイルを開いてから検査する。
+          final retrieved = await _openTopHitFiles(
+            emit,
+            tools: tools,
+            ledger: ledger,
+            messages: messages,
+            thread: current,
+            composerContent: userMsg.content,
+          );
+          messages = retrieved.messages;
+          current = retrieved.thread;
           final continued = await _completeReadLimitCheck(
             emit,
             tools: tools,
@@ -2826,7 +3202,10 @@ $avoid$guidance
             symbolToolsReady: symbolIndex?.isReady == true,
             requestText: userMsg.requestText ?? '',
             fixedPrompts: userMsg.fixedPrompts,
-            attachedReads: _composerFileBodies(userMsg.content),
+            attachedReads: [
+              ..._composerFileBodies(userMsg.content),
+              ...retrieved.reads,
+            ],
           );
           if (continued == null) return;
           messages = continued.messages;
@@ -2866,6 +3245,22 @@ $avoid$guidance
               );
             }
           }
+          needsFollowUpAfterTools = false;
+        } else if (needsFollowUpAfterTools &&
+            !_cancelRequested &&
+            !ledger.isEmpty) {
+          // 検索を続けたままステップを使い切った。同じ送信をやり直しても同じ
+          // 結果になりやすいので、調べた内容と次の手を会話に残して終える。
+          final stopped = await _stopForNoProgress(
+            emit,
+            ledger: ledger,
+            messages: messages,
+            thread: current,
+            stepLimit: true,
+          );
+          messages = stopped.messages;
+          current = stopped.thread;
+          endStatus = 'ステップ上限のため調査を止めました';
           needsFollowUpAfterTools = false;
         } else if (needsFollowUpAfterTools && !_cancelRequested) {
           final trace = _appendGenerationTrace(
@@ -2912,7 +3307,9 @@ $avoid$guidance
             threadSummaries: summaries,
             usedTokens: finalUsed,
             warningLevel: finalWarn,
-            agentStatusMessage: _cancelRequested ? '停止しました' : '完了',
+            agentStatusMessage: _cancelRequested
+                ? '停止しました'
+                : (endStatus ?? '完了'),
           ),
         );
 
@@ -2941,7 +3338,8 @@ $avoid$guidance
       }
     } finally {
       _turnPreloadReads = previousPreload;
-      _repeatAbort = false;
+      _agentTurnFailContext = previousFailContext;
+      _resetStreamGuard();
       _autoCycleDepth--;
       if (trackAutoSleep && autoSleepLatched) {
         await _finishAutoSleepCycle(emit);
@@ -2949,10 +3347,169 @@ $avoid$guidance
     }
   }
 
+  /// 検索でヒットの多かったファイルのうち、索引にあるもの。
+  List<String> _topHitFiles(
+    CodingToolLedger ledger, {
+    bool Function(String path)? exclude,
+  }) {
+    final indexed = <String>{
+      for (final file in state.index?.relativeFiles ?? const <String>[])
+        file.replaceAll('\\', '/'),
+    };
+    return ledger.topHitFiles(
+      accept: (path) {
+        if (indexed.isNotEmpty && !indexed.contains(path)) return false;
+        return exclude == null || !exclude(path);
+      },
+    );
+  }
+
+  /// 自動実行 OFF で調査が進まないとき、調べた内容と次の手を会話に残して止める。
+  ///
+  /// 同じ呼び出しを最後まで繰り返させない。止めたあとは人が対象を絞れるよう、
+  /// 検索でヒットの多かったファイルをリンクで示す。
+  Future<({List<CodingChatMessage> messages, CodingThread thread})>
+  _stopForNoProgress(
+    Emitter<CodingAssistState> emit, {
+    required CodingToolLedger ledger,
+    required List<CodingChatMessage> messages,
+    required CodingThread thread,
+    CodingToolBatchPlan? plan,
+    bool stepLimit = false,
+    bool searchOnly = false,
+  }) async {
+    final now = DateTime.now();
+    final text = codingNoProgressStopText(
+      ledger: ledger,
+      candidates: _topHitFiles(ledger),
+      stepLimit: stepLimit,
+      searchOnly: searchOnly,
+    );
+    messages = [
+      ...messages,
+      if (plan != null)
+        CodingChatMessage(
+          role: CodingMessageRole.tool,
+          content: ledger.report(
+            skipped: plan.skipped,
+            noProgress: true,
+            limit: _toolCallLimit,
+          ),
+          at: now,
+          toolName: 'tool_ledger',
+        ),
+      CodingChatMessage(
+        role: CodingMessageRole.assistant,
+        content: text,
+        at: now,
+      ),
+    ];
+    thread = thread.copyWith(messages: messages, updatedAt: now);
+    if (!emit.isDone) {
+      emit(
+        state.copyWith(
+          thread: thread,
+          streamingText: '',
+          generationTrace: _appendGenerationTrace(
+            state.generationTrace,
+            stepLimit
+                ? '（ツール呼び出しがステップ上限まで続いたため、ここで止めました）'
+                : searchOnly
+                ? '（grep／list_dir だけの応答が'
+                      '$codingRepeatReadStreakLimit回続いたため、ここで止めました）'
+                : '（実行済みの呼び出しと既読の read_file だけの応答が'
+                      '$codingRepeatReadStreakLimit回続いたため、ここで止めました）',
+          ),
+          agentStatusMessage: stepLimit
+              ? 'ステップ上限のため調査を止めました'
+              : '同じ調査が続いたため止めました',
+        ),
+      );
+    }
+    return (messages: messages, thread: thread);
+  }
+
+  /// 自動実行で調査が進まないとき、検索でヒットの多かったファイルをアプリが開く。
+  ///
+  /// モデルが検索だけを続け、本文を1件も持っていないときに限る（添付・先渡し・
+  /// このターンの read_file があれば開かない）。本文は会話に出さず、戻り値の
+  /// reads を次の API に載せる。
+  Future<
+    ({
+      List<CodingChatMessage> messages,
+      CodingThread thread,
+      List<({String path, String body})> reads,
+    })
+  >
+  _openTopHitFiles(
+    Emitter<CodingAssistState> emit, {
+    required CodingAgentTools tools,
+    required CodingToolLedger ledger,
+    required List<CodingChatMessage> messages,
+    required CodingThread thread,
+    required String composerContent,
+  }) async {
+    const none = <({String path, String body})>[];
+    if (ledger.isEmpty ||
+        tools.readPathsThisTurn.isNotEmpty ||
+        _composerFileBodies(composerContent).isNotEmpty) {
+      return (messages: messages, thread: thread, reads: none);
+    }
+    final candidates = _topHitFiles(ledger, exclude: tools.hasReadPath);
+    final budget = codingReadBudgetChars(
+      contextSize: state.contextSize,
+      charsPerToken: state.harness.charsPerToken,
+      ratio: state.harness.readBudgetRatio,
+    );
+    final pathNote = RegExp(r'^（パス補正: .+ → .+）\n');
+    final opened = <({String path, String body})>[];
+    var chars = 0;
+    for (final path in candidates) {
+      if (_cancelRequested) break;
+      if (budget != null && chars >= budget) break;
+      final result = await tools.readFile(path);
+      // 本文を返せたときだけ既読になる。候補や失敗の文は本文として渡さない。
+      if (!tools.hasReadPath(path)) continue;
+      final note = pathNote.firstMatch(result);
+      final body = note == null ? result : result.substring(note.end);
+      opened.add((path: path, body: body));
+      chars += body.length;
+    }
+    if (opened.isEmpty) {
+      return (messages: messages, thread: thread, reads: none);
+    }
+    final noteText = codingAppRetrievalNote(opened.map((file) => file.path));
+    messages = [
+      ...messages,
+      CodingChatMessage(
+        role: CodingMessageRole.tool,
+        content: noteText,
+        at: DateTime.now(),
+        toolName: 'app_read',
+      ),
+    ];
+    thread = thread.copyWith(messages: messages, updatedAt: DateTime.now());
+    if (!emit.isDone) {
+      emit(
+        state.copyWith(
+          thread: thread,
+          generationTrace: _appendGenerationTrace(
+            state.generationTrace,
+            noteText,
+          ),
+          streamingText: '',
+          agentStatusMessage: '検索でヒットしたファイルを ${opened.length} 件開きました',
+        ),
+      );
+    }
+    return (messages: messages, thread: thread, reads: opened);
+  }
+
   void _rememberWrittenPath(String relativePath) {
     final rel = relativePath.trim().replaceAll('\\', '/');
     if (rel.isEmpty) return;
     _writtenPathsThisCycle.add(rel);
+    _writtenPathsThisSet.add(rel);
   }
 
   /// この周期で書いたパスの当初添付を、タブかディスクの現状に置き換える。
@@ -3717,7 +4274,7 @@ $avoid$guidance
         ? _withPreloadReads(built)
         : built;
     var lastStreamEmit = DateTime.fromMillisecondsSinceEpoch(0);
-    _repeatAbort = false;
+    _resetStreamGuard();
     var reply = await _localLlmClient.chatMessagesStream(
       temperature: state.harness.temperature,
       maxTokens: state.harness.maxTokens > 0 ? state.harness.maxTokens : null,
@@ -3745,7 +4302,7 @@ $avoid$guidance
       },
     );
     if (_cancelRequested) {
-      _repeatAbort = false;
+      _resetStreamGuard();
       final partial = reply.trim();
       if (!emit.isDone) {
         emit(
@@ -3762,18 +4319,18 @@ $avoid$guidance
       }
       return null;
     }
-    if (_repeatAbort) {
-      _repeatAbort = false;
-      reply = codingGenerationRepeatDiscarded;
+    final settled = _settleRunawayReply(reply);
+    if (settled != null) {
+      reply = settled.reply;
       if (!emit.isDone) {
         emit(
           state.copyWith(
             streamingText: '',
             generationTrace: _appendGenerationTrace(
               state.generationTrace,
-              reply,
+              settled.note,
             ),
-            agentStatusMessage: '同じ段落が続いたため切りました',
+            agentStatusMessage: settled.status,
           ),
         );
       }
@@ -3851,10 +4408,16 @@ $avoid$guidance
     List<CodingToolCall> calls,
     List<CodingChatMessage> messages, {
     List<CodingPromptAction> fixedPrompts = const [],
+    CodingToolLedger? ledger,
+    List<CodingToolSkip> skipped = const [],
+    bool noProgress = false,
+    bool autoExecute = false,
+    bool omitReadFile = false,
   }) async {
     var openedReads = 0;
     var readChars = 0;
     var batchHadRead = false;
+    var batchHadSearch = false;
     final deferredReads = <String>[];
     final suppliedReads = <String>[];
     final batchLimit = state.harness.readFilesPerBatch;
@@ -3897,12 +4460,54 @@ $avoid$guidance
           isNewRead = true;
         }
       }
+      if (call.name != 'read_file') batchHadSearch = true;
       final before = messages.length;
-      messages = await _appendExecutedTools(emit, tools, [call], messages);
+      messages = await _appendExecutedTools(
+        emit,
+        tools,
+        [call],
+        messages,
+        ledger: ledger,
+      );
       if (isNewRead) {
         for (final added in messages.skip(before)) {
           if (added.toolName == 'read_file') readChars += added.content.length;
         }
+      }
+    }
+    // 実行済みの呼び出しと結果の要約を返す。自動実行の作業記憶は直前の
+    // ツール結果しか残さないので、自動実行では毎回まとめて渡す。
+    final reportLedger =
+        ledger != null &&
+        (skipped.isNotEmpty ||
+            (!ledger.isEmpty && (batchHadSearch || autoExecute)));
+    if (reportLedger && !_cancelRequested) {
+      messages = [
+        ...messages,
+        CodingChatMessage(
+          role: CodingMessageRole.tool,
+          content: ledger.report(
+            skipped: skipped,
+            noProgress: noProgress,
+            limit: _toolCallLimit,
+            // 読み取りがあるときは、続きの案内を【読み取りの報告】に任せる。
+            nextHint: batchHadRead
+                ? ''
+                : codingToolLedgerNextHint(omitReadFile: omitReadFile),
+          ),
+          at: DateTime.now(),
+          toolName: 'tool_ledger',
+        ),
+      ];
+      if (skipped.isNotEmpty && !emit.isDone) {
+        emit(
+          state.copyWith(
+            generationTrace: _appendGenerationTrace(
+              state.generationTrace,
+              '（実行済み・重複・上限超過の呼び出し ${skipped.length} 件は実行していません）',
+            ),
+          ),
+        );
       }
     }
     if (batchHadRead && !_cancelRequested) {
@@ -3927,8 +4532,9 @@ $avoid$guidance
     Emitter<CodingAssistState> emit,
     CodingAgentTools tools,
     List<CodingToolCall> calls,
-    List<CodingChatMessage> messages,
-  ) async {
+    List<CodingChatMessage> messages, {
+    CodingToolLedger? ledger,
+  }) async {
     for (final call in calls) {
       if (_cancelRequested) break;
       final toolPath = '${call.args['path'] ?? ''}'.trim();
@@ -3957,6 +4563,7 @@ $avoid$guidance
         );
       }
       final result = await tools.execute(call.name, call.args);
+      ledger?.record(call, result);
       final clipped = _clipToolResult(result);
       final contentForUi = (call.name == 'read_file' && toolPath.isNotEmpty)
           ? '$toolPath\n---\n$clipped'
@@ -4304,12 +4911,15 @@ $avoid$guidance
       bodyMaxChars: state.harness.loopBodyMaxChars,
     );
     if (current == null) return false;
+    // 直前だけでなく、この周期で既に出た回答とも比べる（A → B → A の行き来）。
     final observation = CodingAutoLoop.observe(
       relocationsUsed: _autoLoopRelocations,
       previous: _lastAutoAnswer,
       current: current,
       maxRelocations: state.harness.maxLoopRelocations,
+      seenBefore: _failureMemory.sawAnswer(current.signature),
     );
+    _failureMemory.rememberAnswer(current.signature);
     _lastAutoAnswer = observation.memory;
     if (observation.action == CodingAutoLoopAction.remember) return false;
     await _handleRepeatedExecution(emit, observation);
@@ -4331,12 +4941,15 @@ $avoid$guidance
       bodyMaxChars: state.harness.loopBodyMaxChars,
     );
     if (current == null) return false;
+    // 直前だけでなく、この周期で既に出た失敗ログとも比べる（修正が行き来している）。
     final observation = CodingAutoLoop.observe(
       relocationsUsed: _autoLoopRelocations,
       previous: _lastAutoCommand,
       current: current,
       maxRelocations: state.harness.maxLoopRelocations,
+      seenBefore: _failureMemory.sawCommand(current.signature),
     );
+    _failureMemory.rememberCommand(current.signature);
     _lastAutoCommand = observation.memory;
     if (observation.action == CodingAutoLoopAction.remember) return false;
     await _handleRepeatedExecution(emit, observation);
@@ -4468,12 +5081,32 @@ $avoid$guidance
     _updatesAppliedThisSet = 0;
     final setNumber = _verifyFixSetsUsed;
     final preload = await _preloadVerifyFixBodies(result.log);
+    // 前の修正ターンは作業記憶に残らない。前回どこを直して何が直らなかったかを
+    // 毎回渡し、同じ直し方をもう一度出させない。
+    final changedSinceLastFailure = _writtenPathsThisSet.toList()..sort();
+    final history = _failureMemory.verifyHistoryNote(
+      commandLabel: result.commandLabel,
+      log: result.log,
+      changedPaths: changedSinceLastFailure,
+    );
+    _failureMemory.noteVerifyFailure(
+      commandLabel: result.commandLabel,
+      log: result.log,
+      changedPaths: changedSinceLastFailure,
+    );
+    _writtenPathsThisSet.clear();
+
+    // A2: 失敗駆動の事例検索（ベストエフォート。失敗しても再修正は続ける）。
+    final webEvidence = await _fetchFailDrivenWebEvidence(emit, result.log);
+
     final prompt = codingAssistAutoVerifyFixPrompt(
       setNumber: setNumber,
       maxSets: state.harness.maxVerifySets,
       commandLabel: result.commandLabel,
       log: result.log,
       bodiesSupplied: preload.isNotEmpty,
+      history: history,
+      webEvidence: webEvidence,
     );
     if (!emit.isDone) {
       final notes = <String>[];
@@ -4488,6 +5121,10 @@ $avoid$guidance
           '（検証の修正で先に渡す本文）\n'
           '${preload.map((file) => '- ${file.path}').join('\n')}',
         );
+      }
+      if (webEvidence.trim().isNotEmpty &&
+          webEvidence.contains('【失敗駆動の事例検索')) {
+        notes.add('（失敗駆動の事例検索を修正依頼に添付）');
       }
       final reread = notes.join('\n');
       emit(
@@ -4507,7 +5144,89 @@ $avoid$guidance
       honorEditLastUser: false,
       fixedPrompts: const [CodingPromptAction.errorAnalyze],
       preloadReads: preload,
+      failContext: true,
     );
+  }
+
+  /// Patch が外部パッケージに無い API を使っていないか（ローカル依存で判定できたものだけ）。
+  Future<List<CodingRegistryApiResult>> _registryApiGuardMisses(
+    String workspaceRoot,
+    List<CodingProposedPatch> patches,
+  ) async {
+    final text = StringBuffer();
+    for (final patch in patches) {
+      text
+        ..writeln(patch.rawDiff)
+        ..writeln(patch.newSnippet ?? '');
+    }
+    final suspects = codingExtractRegistryApiSuspects(text.toString());
+    if (suspects.isEmpty) return const [];
+
+    final checker = CodingRegistryApiChecker(workspaceRoot: workspaceRoot);
+    final misses = <CodingRegistryApiResult>[];
+    final seen = <String>{};
+    for (final s in suspects.take(4)) {
+      final key = '${s.library}::${s.symbol}';
+      if (!seen.add(key)) continue;
+      try {
+        final result = await checker.check(
+          library: s.library,
+          symbol: s.symbol,
+        );
+        // ローカル公開面で明確に無いときだけ弾く（unknown は通す）。
+        if (result.isNotFound && result.source.startsWith('local:')) {
+          misses.add(result);
+        }
+      } catch (_) {
+        // ガード失敗は無視してカードを通す。
+      }
+      if (misses.length >= 3) break;
+    }
+    return misses;
+  }
+
+  /// 検証失敗ログから正規化クエリで許可リスト検索し、再修正用の根拠文を返す。
+  Future<String> _fetchFailDrivenWebEvidence(
+    Emitter<CodingAssistState> emit,
+    String log,
+  ) async {
+    final caps = _retrieveCapabilities(failContext: true);
+    if (!caps.failDrivenActive || !caps.community) {
+      return '';
+    }
+    final queries = codingFailDrivenSearchQueries(log);
+    if (queries.isEmpty) {
+      return codingFailDrivenSkippedNote('検索語を作れなかった');
+    }
+    if (!emit.isDone) {
+      emit(
+        state.copyWith(
+          agentStatusMessage: '失敗事例を検索中…',
+        ),
+      );
+    }
+    final fetcher = CodingCommunitySearchFetcher();
+    final hits = <({String query, String result})>[];
+    try {
+      for (final query in queries) {
+        if (_cancelRequested || emit.isDone) break;
+        try {
+          final result = await fetcher.search(query: query);
+          hits.add((query: query, result: result));
+        } catch (e) {
+          hits.add((
+            query: query,
+            result: '取得失敗: $e\nローカル調査で続行してください。',
+          ));
+        }
+      }
+    } finally {
+      // Client は fetcher 内で都度生成。特に close 不要。
+    }
+    if (hits.isEmpty) {
+      return codingFailDrivenSkippedNote('検索結果が空');
+    }
+    return codingFailDrivenEvidenceBlock(hits: hits);
   }
 
   Future<void> _finishFlutterVerify(
@@ -4974,7 +5693,10 @@ $avoid$guidance
           .where((t) => t.relativePath.replaceAll('\\', '/') == rel)
           .firstOrNull;
 
+      // 適用を試した本文。同じ Patch を同じ本文へ出し直したかの判定に使う。
+      final triedBases = <String>[];
       CodingPatchApplyResult tryApply(String base) {
+        triedBases.add(base);
         final detailed = CodingPatchApplier.applyDetailed(
           baseContent: base,
           patch: workingPatch,
@@ -5070,8 +5792,40 @@ $avoid$guidance
         final kind = insertOnly
             ? _CodingReproposeKind.addOrEmpty
             : _CodingReproposeKind.generic;
-        const msg = 'ベースと一致しないため適用できません。現状を正として再提案します…';
         final prefix = auto ? '自動適用できません' : '適用できません';
+        // 同じ Patch を同じ内容のファイルへ出し直しても、結果は同じ。
+        // 再提案を重ねず、カードに理由を残して人へ返す。
+        final failureKey = CodingFailureMemory.applyKey(
+          path: rel,
+          proposalBody: CodingFenceParser.proposalBody(workingPatch),
+          baseContent: triedBases.join('\u0000'),
+        );
+        if (_failureMemory.applyFailedBefore(failureKey)) {
+          const repeated =
+              '同じ変更案が、同じ内容のファイルにもう一度出されました。'
+              '適用できない結果は変わらないため、再提案を止めました。'
+              '対象の関数を開いて取り込み、直したい箇所を指定して送り直してください。';
+          emit(
+            state.copyWith(
+              pendingPatches: [
+                for (final p in state.pendingPatches)
+                  if (p.id == patch.id)
+                    p.copyWith(relativePath: rel, errorMessage: repeated)
+                  else
+                    p,
+              ],
+              agentStatusMessage: '同じ変更案の適用失敗: $rel',
+              generationTrace: _appendGenerationTrace(
+                state.generationTrace,
+                '（同じ変更案が同じ内容のファイルに再び出たため、再提案しません: $rel）',
+              ),
+              errorMessage: '$prefix: $rel\n同じ変更案が繰り返されたため、再提案を止めました',
+            ),
+          );
+          return;
+        }
+        _failureMemory.noteApplyFailure(failureKey);
+        const msg = 'ベースと一致しないため適用できません。現状を正として再提案します…';
         emit(
           state.copyWith(
             pendingPatches: [
@@ -5905,6 +6659,71 @@ $avoid$guidance
     } catch (e) {
       emit(state.copyWith(errorMessage: 'ライブラリ docs 設定の保存失敗: $e'));
     }
+  }
+
+  Future<void> _onWebCommunitySearchChanged(
+    CodingAssistWebCommunitySearchChanged event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    if (state.isGenerating || state.isLlmBusy) return;
+    if (state.webCommunitySearchEnabled == event.enabled) return;
+    try {
+      await _uiSettingsLocalDataSource.saveWebCommunitySearchEnabled(
+        event.enabled,
+      );
+      emit(
+        state.copyWith(
+          webCommunitySearchEnabled: event.enabled,
+          agentStatusMessage: event.enabled
+              ? 'コミュニティ検索: ON（許可リスト・パターン天井内）'
+              : 'コミュニティ検索: OFF',
+        ),
+      );
+    } catch (e) {
+      emit(state.copyWith(errorMessage: 'コミュニティ検索設定の保存失敗: $e'));
+    }
+  }
+
+  Future<void> _onOutboundErrorLogsChanged(
+    CodingAssistOutboundErrorLogsChanged event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    if (state.isGenerating || state.isLlmBusy) return;
+    if (state.outboundErrorLogsEnabled == event.enabled) return;
+    try {
+      await _uiSettingsLocalDataSource.saveOutboundErrorLogsEnabled(
+        event.enabled,
+      );
+      emit(
+        state.copyWith(
+          outboundErrorLogsEnabled: event.enabled,
+          agentStatusMessage: event.enabled
+              ? 'エラーログ外向き: ON（正規化後のみ）'
+              : 'エラーログ外向き: OFF（ローカルのみ）',
+        ),
+      );
+    } catch (e) {
+      emit(state.copyWith(errorMessage: '送信範囲設定の保存失敗: $e'));
+    }
+  }
+
+  /// 現在のパターンとユーザー設定から参照能力を決める。
+  CodingRetrieveCapabilities _retrieveCapabilities({
+    bool forceDocs = false,
+    bool failContext = false,
+  }) {
+    final system = CodingPatternProfiles.systemFor(state.index?.kind);
+    final level = state.patternSelection.levelOf(system);
+    final profile = CodingPatternProfiles.of(system, level);
+    return CodingRetrieveCapabilities.resolve(
+      webMode: profile.webMode,
+      ragDepth: profile.ragDepth,
+      userDocsEnabled: state.webLibraryDocsEnabled,
+      userCommunityEnabled: state.webCommunitySearchEnabled,
+      allowOutboundErrorLogs: state.outboundErrorLogsEnabled,
+      forceDocs: forceDocs,
+      failContext: failContext,
+    );
   }
 
   Future<void> _onCompactContext(

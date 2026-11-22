@@ -2,11 +2,16 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'coding_community_search.dart';
 import 'coding_custom_prompt_id.dart';
 import 'coding_custom_prompts.dart';
+import 'coding_error_log_organize.dart';
+import 'coding_fence_parser.dart';
 import 'coding_generation_repeat.dart';
 import 'coding_path_resolver.dart';
 import 'coding_prompt_action.dart';
+import 'coding_registry_api.dart';
+import 'coding_retrieve_policy.dart';
 import 'coding_symbol_format.dart';
 import 'coding_symbol_index.dart';
 import 'coding_text_file.dart';
@@ -17,6 +22,31 @@ typedef CodingLibraryDocsFetch =
     Future<String> Function({
       required String library,
       required String query,
+      String? version,
+      String ecosystem,
+    });
+
+/// 許可リスト型コミュニティ検索。
+typedef CodingCommunitySearchFetch =
+    Future<String> Function({required String query, String channel});
+
+/// WS 内ローカル retrieve。
+typedef CodingLocalRetrieveFetch =
+    Future<String> Function({required String query});
+
+/// 上流メモの保存。
+typedef CodingSaveUpstreamMemo =
+    Future<String> Function({required String title, required String body});
+
+/// 上流メモの参照。
+typedef CodingRetrieveUpstreamMemo =
+    Future<String> Function({required String query});
+
+/// レジストリ／版付き API 存在確認。
+typedef CodingRegistryApiCheck =
+    Future<String> Function({
+      required String library,
+      required String symbol,
       String? version,
       String ecosystem,
     });
@@ -150,6 +180,14 @@ bool codingReplyHasUnclosedPatch(String reply) {
   return begin > end;
 }
 
+/// Begin/End で閉じているが、Update／Add File 見出しが無くカードにならない。
+bool codingReplyHasHeaderlessPatch(String reply) =>
+    CodingFenceParser.headerlessClosedPatchCount(reply) > 0;
+
+/// 閉じ忘れ、またはファイル見出し落ちの Patch があり、カードが 0 件。
+bool codingReplyHasBrokenPatchFormat(String reply) =>
+    codingReplyHasUnclosedPatch(reply) || codingReplyHasHeaderlessPatch(reply);
+
 /// 説明だけの＋は、閉じ忘れの Patch を完成させない。
 bool codingMayRetryUnclosedPatch(List<CodingPromptAction> actions) {
   final set = actions.toSet();
@@ -171,6 +209,7 @@ String codingUnclosedPatchCloseMessage({
     ..writeln('*** Begin Patch はありましたが *** End Patch が無いため、カードは0件です。')
     ..writeln('read_file・list_dir・grep・不足: は書かない。')
     ..writeln('同じ修正を *** Begin Patch から *** End Patch まで書き直してください。')
+    ..writeln('各 Patch に *** Update File: 相対パス または *** Add File: 相対パス を必ず書く。')
     ..writeln('完了の形に従う。')
     ..writeln(codingFixedPromptCompletion(fixedPrompts));
   _writeRequestAndPromptLabels(
@@ -179,6 +218,50 @@ String codingUnclosedPatchCloseMessage({
     fixedPrompts: fixedPrompts,
   );
   return buf.toString().trimRight();
+}
+
+/// Update／Add File 見出しが無くカードが 0 件のとき、1 回だけ書き直させる。
+String codingHeaderlessPatchRepairMessage({
+  String requestText = '',
+  List<CodingPromptAction> fixedPrompts = const [],
+}) {
+  final buf = StringBuffer()
+    ..writeln('【アプリ】')
+    ..writeln(
+      '*** Begin Patch 〜 *** End Patch はありましたが、'
+      '*** Update File: または *** Add File: の行が無いため、カードは0件です。',
+    )
+    ..writeln('read_file・list_dir・grep・不足: は書かない。')
+    ..writeln('同じ修正を書き直す。各 Patch の2行目は次のどちらか:')
+    ..writeln('- *** Update File: ワークスペース相対パス')
+    ..writeln('- *** Add File: ディレクトリ付き相対パス')
+    ..writeln('そのあと -/+ 行。最後に *** End Patch。')
+    ..writeln('完了の形に従う。')
+    ..writeln(codingFixedPromptCompletion(fixedPrompts));
+  _writeRequestAndPromptLabels(
+    buf,
+    requestText: requestText,
+    fixedPrompts: fixedPrompts,
+  );
+  return buf.toString().trimRight();
+}
+
+/// 閉じ忘れ／見出し落ちのどちら向けの書き直し文か。
+String codingBrokenPatchRepairMessage({
+  required String reply,
+  String requestText = '',
+  List<CodingPromptAction> fixedPrompts = const [],
+}) {
+  if (codingReplyHasUnclosedPatch(reply)) {
+    return codingUnclosedPatchCloseMessage(
+      requestText: requestText,
+      fixedPrompts: fixedPrompts,
+    );
+  }
+  return codingHeaderlessPatchRepairMessage(
+    requestText: requestText,
+    fixedPrompts: fixedPrompts,
+  );
 }
 
 String _clipFixedPromptRequest(String raw) {
@@ -332,6 +415,7 @@ const codingAutoExecuteNoReadFileSuffix = '''
 アプリは有効なパスをこのターンで1回だけ開く。開いたあとは完了の形を書く。list_dir と grep で本文の代わりにしない。
 ライブラリ API は hover / go_to_definition で確認してよい（推測禁止）。
 説明・使い方がローカルで足りないときだけ fetch_library_docs を使ってよい。
+版付きの存在確認は check_package_api を使ってよい。
 ''';
 
 /// 自動実行 ON かつ read_file 許可の system 末尾。
@@ -339,6 +423,7 @@ const codingAutoExecuteAllowReadFileSuffix = '''
 【自動実行】Update／Add は自動で書く。調査は list_dir / grep / read_file とシンボルツール（hover / go_to_definition 等）を使ってよい。
 外部パッケージの API は学習データで推測せず、hover または go_to_definition で確認してから Patch する。
 説明・使い方がローカルで足りないときだけ fetch_library_docs を使ってよい。
+版付きの存在確認は check_package_api を使ってよい。
 ''';
 
 /// 自動実行で実行しなかった `read_file`。本文ではないので検査の既読には戻さない。
@@ -664,6 +749,12 @@ final class CodingAgentTools {
     this.symbols,
     this.webLibraryDocsEnabled = true,
     this.libraryDocsFetch,
+    this.capabilities,
+    this.communitySearchFetch,
+    this.localRetrieveFetch,
+    this.saveUpstreamMemo,
+    this.retrieveUpstreamMemo,
+    this.registryApiCheck,
     int? readCharLimit,
     int? grepHitLimit,
     int? listEntryLimit,
@@ -684,6 +775,12 @@ final class CodingAgentTools {
   final CodingSymbolIndex? symbols;
   final bool webLibraryDocsEnabled;
   final CodingLibraryDocsFetch? libraryDocsFetch;
+  final CodingRetrieveCapabilities? capabilities;
+  final CodingCommunitySearchFetch? communitySearchFetch;
+  final CodingLocalRetrieveFetch? localRetrieveFetch;
+  final CodingSaveUpstreamMemo? saveUpstreamMemo;
+  final CodingRetrieveUpstreamMemo? retrieveUpstreamMemo;
+  final CodingRegistryApiCheck? registryApiCheck;
   final int readCharLimit;
   final int grepHitLimit;
   final int listEntryLimit;
@@ -1031,6 +1128,18 @@ final class CodingAgentTools {
         return _symbolAt('find_references', args);
       case 'fetch_library_docs':
         return _fetchLibraryDocs(args);
+      case 'check_package_api':
+        return _checkPackageApi(args);
+      case 'search_community':
+        return _searchCommunity(args);
+      case 'organize_error_log':
+        return _organizeErrorLog(args);
+      case 'retrieve_local':
+        return _retrieveLocal(args);
+      case 'save_upstream_memo':
+        return _saveUpstreamMemo(args);
+      case 'retrieve_upstream_memo':
+        return _retrieveUpstreamMemo(args);
       case 'propose_patch':
         return 'propose_patch は応答内の Begin/End Patch で提案してください（ツール実行不要）';
       default:
@@ -1038,9 +1147,14 @@ final class CodingAgentTools {
     }
   }
 
+  bool get _docsAllowed =>
+      webLibraryDocsEnabled &&
+      libraryDocsFetch != null &&
+      (capabilities?.docs ?? true);
+
   Future<String> _fetchLibraryDocs(Map<String, dynamic> args) async {
-    if (!webLibraryDocsEnabled || libraryDocsFetch == null) {
-      return 'fetch_library_docs は設定で無効です。'
+    if (!_docsAllowed) {
+      return 'fetch_library_docs は現在のパターン／設定では使えません。'
           'hover / go_to_definition、またはローカル依存の実体を使ってください。';
     }
     final library =
@@ -1055,6 +1169,107 @@ final class CodingAgentTools {
       version: version.isEmpty ? null : version,
       ecosystem: ecosystem.isEmpty ? 'auto' : ecosystem,
     );
+  }
+
+  bool get _registryAllowed =>
+      (capabilities?.docs ?? webLibraryDocsEnabled) &&
+      registryApiCheck != null;
+
+  Future<String> _checkPackageApi(Map<String, dynamic> args) async {
+    if (!_registryAllowed) {
+      return 'check_package_api は現在のパターン／設定では使えません。'
+          'hover / go_to_definition で確認してください。';
+    }
+    final library =
+        '${args['library'] ?? args['package'] ?? ''}'.trim();
+    if (library.isEmpty) return 'library が空です';
+    final symbol =
+        '${args['symbol'] ?? args['api'] ?? args['member'] ?? ''}'.trim();
+    if (symbol.isEmpty) return 'symbol が空です（例: Client.get）';
+    final version = '${args['version'] ?? ''}'.trim();
+    final ecosystem = '${args['ecosystem'] ?? args['eco'] ?? 'auto'}'.trim();
+    return registryApiCheck!(
+      library: library,
+      symbol: symbol,
+      version: version.isEmpty ? null : version,
+      ecosystem: ecosystem.isEmpty ? 'auto' : ecosystem,
+    );
+  }
+
+  Future<String> _searchCommunity(Map<String, dynamic> args) async {
+    final caps = capabilities;
+    if (caps == null || !caps.community || communitySearchFetch == null) {
+      return 'search_community は現在のパターン／設定では使えません。'
+          '（docs+community、または失敗時＋コミュニティ許可が必要）';
+    }
+    final query = codingSanitizeCommunityQuery(
+      '${args['query'] ?? args['q'] ?? args['error'] ?? ''}',
+    );
+    if (query.isEmpty) return 'query が空です';
+    // エラー由来っぽい語は、R4 ON または失敗駆動ターン（A2・正規化済み）だけ許可。
+    final looksLikeError =
+        query.contains('error') ||
+        query.contains('Exception') ||
+        query.contains('Error:');
+    if (looksLikeError && !caps.allowsNormalizedErrorSearch) {
+      return 'エラー由来の検索語は、設定「エラーログを外に送る」が OFF のため送信しません。'
+          'organize_error_log で端末内整理するか、短い一般語だけにしてください。'
+          '（自動検証の失敗駆動検索はアプリ側が正規化語で行います）';
+    }
+    final channel = '${args['channel'] ?? args['site'] ?? 'auto'}'.trim();
+    return communitySearchFetch!(
+      query: query,
+      channel: channel.isEmpty ? 'auto' : channel,
+    );
+  }
+
+  Future<String> _organizeErrorLog(Map<String, dynamic> args) async {
+    final log =
+        '${args['log'] ?? args['error'] ?? args['text'] ?? args['content'] ?? ''}'
+            .trim();
+    return codingOrganizeErrorLog(
+      log,
+      deep: capabilities?.localDeep ?? false,
+    );
+  }
+
+  Future<String> _retrieveLocal(Map<String, dynamic> args) async {
+    if (capabilities != null && !capabilities!.localWorkspace) {
+      return 'retrieve_local は現在のパターン（直近のみ）では使えません。'
+          '開いているファイルの read_file を使ってください。';
+    }
+    if (localRetrieveFetch == null) {
+      return 'retrieve_local は利用できません。';
+    }
+    final query = '${args['query'] ?? args['q'] ?? ''}'.trim();
+    if (query.isEmpty) return 'query が空です';
+    return localRetrieveFetch!(query: query);
+  }
+
+  Future<String> _saveUpstreamMemo(Map<String, dynamic> args) async {
+    if (capabilities != null && !capabilities!.localMemos) {
+      return 'save_upstream_memo は現在のパターンでは使えません（標準以上）。';
+    }
+    if (saveUpstreamMemo == null) {
+      return 'save_upstream_memo は利用できません。';
+    }
+    final title = '${args['title'] ?? args['name'] ?? ''}'.trim();
+    final body = '${args['body'] ?? args['content'] ?? args['text'] ?? ''}'
+        .trim();
+    if (title.isEmpty) return 'title が空です';
+    if (body.isEmpty) return 'body が空です';
+    return saveUpstreamMemo!(title: title, body: body);
+  }
+
+  Future<String> _retrieveUpstreamMemo(Map<String, dynamic> args) async {
+    if (capabilities != null && !capabilities!.localMemos) {
+      return 'retrieve_upstream_memo は現在のパターンでは使えません（標準以上）。';
+    }
+    if (retrieveUpstreamMemo == null) {
+      return 'retrieve_upstream_memo は利用できません。';
+    }
+    final query = '${args['query'] ?? args['q'] ?? ''}'.trim();
+    return retrieveUpstreamMemo!(query: query);
   }
 
   static bool _truthy(dynamic v) {

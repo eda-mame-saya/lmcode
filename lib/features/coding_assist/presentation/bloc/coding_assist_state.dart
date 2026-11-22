@@ -31,6 +31,8 @@ final class CodingAssistState extends Equatable {
     this.patternSelection = CodingPatternSelection.defaults,
     this.appliedPatternSystem,
     this.webLibraryDocsEnabled = true,
+    this.webCommunitySearchEnabled = false,
+    this.outboundErrorLogsEnabled = false,
     this.autoSleepSettings = const CodingAutoSleepSettings(),
     this.autoSleepArmed = false,
     this.autoSleepDeadline,
@@ -101,6 +103,12 @@ final class CodingAssistState extends Equatable {
 
   /// 版付きライブラリ docs（ローカル優先・不足時ネット）。既定 ON。
   final bool webLibraryDocsEnabled;
+
+  /// 許可リスト型コミュニティ検索。既定 OFF。パターンが docs+community 等のときのみ実効。
+  final bool webCommunitySearchEnabled;
+
+  /// 正規化後のエラー要約を外に出してよいか。既定 OFF（ローカルのみ）。
+  final bool outboundErrorLogsEnabled;
 
   /// 自動実行後のスリープ設定。時刻の開始は自動実行が始まったとき。
   final CodingAutoSleepSettings autoSleepSettings;
@@ -291,6 +299,8 @@ final class CodingAssistState extends Equatable {
     CodingPatternSelection? patternSelection,
     CodingPatternSystem? appliedPatternSystem,
     bool? webLibraryDocsEnabled,
+    bool? webCommunitySearchEnabled,
+    bool? outboundErrorLogsEnabled,
     CodingAutoSleepSettings? autoSleepSettings,
     bool? autoSleepArmed,
     DateTime? autoSleepDeadline,
@@ -369,6 +379,10 @@ final class CodingAssistState extends Equatable {
       appliedPatternSystem: appliedPatternSystem ?? this.appliedPatternSystem,
       webLibraryDocsEnabled:
           webLibraryDocsEnabled ?? this.webLibraryDocsEnabled,
+      webCommunitySearchEnabled:
+          webCommunitySearchEnabled ?? this.webCommunitySearchEnabled,
+      outboundErrorLogsEnabled:
+          outboundErrorLogsEnabled ?? this.outboundErrorLogsEnabled,
       autoSleepSettings: autoSleepSettings ?? this.autoSleepSettings,
       autoSleepArmed: autoSleepArmed ?? this.autoSleepArmed,
       autoSleepDeadline: clearAutoSleepDeadline
@@ -463,6 +477,8 @@ final class CodingAssistState extends Equatable {
     patternSelection,
     appliedPatternSystem,
     webLibraryDocsEnabled,
+    webCommunitySearchEnabled,
+    outboundErrorLogsEnabled,
     localLlm.codingThinkingEnabled,
     localLlm.codingAutoApplyPatches,
     localLlm.codingAutoAllowReadFile,

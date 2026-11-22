@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import 'coding_custom_prompt_id.dart';
 import 'coding_custom_prompts.dart';
 import 'coding_library_docs.dart';
+import 'coding_tool_loop_guard.dart';
 
 /// S16 ワークスペースの開発プロファイル。
 enum CodingWorkspaceKind {
@@ -316,6 +317,8 @@ grep の pattern は**既定でリテラル**（部分一致）。正規表現�
 - ワークスペースはユーザーが開いたフォルダ直下（相対パス。例: README.md, $readFileExample）
 - ファイルの有無は推測しない。無い／読めないと言う前に list_dir・grep・read_file を使う
 - ツールが「候補」を返したら、その相対パスを使ってやり直す
+- 1回の応答に書くツールは$codingToolCallsPerReply件まで。同じ呼び出しを2回書かない（アプリは2回目を実行しない）。語を変えた grep を並べ続けず、ヒットしたファイルを読んで先へ進む
+- 【ツールの記録】にある呼び出しは実行済み。もう一度呼ばず、その結果を使う
 - 同一相対パスの read_file が連続3回失敗（本文が返らない）したら、そのパスは再試行せず tool を出さず中断する。回数はパスごと（read_file 全体の3回ではない。別パスは数えない。そのパスで成功したら回数は戻す）
 - 中断時は、この依頼で読むと分かっているファイルをすべて、開いて取り込みするよう頼む（失敗した1件だけにしない。A が3回失敗し B と C も読む予定なら A・B・C を全部書く）
 - 頼むパスはリンクだけ。例: [lib/foo.dart](coding-file:lib/foo.dart)。コードフェンスで包まない。クリックでエディタが開く。続けてタブ行の取り込みをする旨を1行

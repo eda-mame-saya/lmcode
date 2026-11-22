@@ -130,10 +130,13 @@ class _Toolbar extends StatelessWidget {
                     // ignore: deprecated_member_use
                     value: value,
                     isDense: true,
+                    isExpanded: true,
                     hint: Text(
                       customModels.isEmpty
                           ? 'モデルを追加（設定）'
                           : LocalLlmPresets.unsetModelLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                     decoration: const InputDecoration(
                       border: OutlineInputBorder(),
@@ -148,7 +151,11 @@ class _Toolbar extends StatelessWidget {
                         if (!GemmaMtpDraft.isDraftFileName(m.ggufFileName))
                           DropdownMenuItem(
                             value: 'custom:${m.id}',
-                            child: Text(m.label),
+                            child: Text(
+                              m.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                     ],
                     onChanged:

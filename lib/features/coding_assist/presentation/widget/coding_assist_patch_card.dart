@@ -105,6 +105,161 @@ CodingPatchDiffPreview? codingAssistPatchDiffPreview(
   return null;
 }
 
+/// Patch／作成カード一覧。既定は閉じ、新しいカードが付いたら自動で開く。
+class _PatchCardListFold extends StatefulWidget {
+  const _PatchCardListFold({
+    required this.threadId,
+    required this.patches,
+    required this.onReplaceSelection,
+    required this.onInsertAtCursor,
+  });
+
+  final String? threadId;
+  final List<CodingProposedPatch> patches;
+  final Future<void> Function(CodingProposedPatch patch) onReplaceSelection;
+  final Future<void> Function(CodingProposedPatch patch) onInsertAtCursor;
+
+  @override
+  State<_PatchCardListFold> createState() => _PatchCardListFoldState();
+}
+
+class _PatchCardListFoldState extends State<_PatchCardListFold> {
+  bool _expanded = false;
+  String? _threadId;
+  Set<String> _knownIds = const {};
+
+  @override
+  void initState() {
+    super.initState();
+    _threadId = widget.threadId;
+    _knownIds = widget.patches.map((p) => p.id).toSet();
+  }
+
+  @override
+  void didUpdateWidget(covariant _PatchCardListFold oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final nextIds = widget.patches.map((p) => p.id).toSet();
+    if (widget.threadId != _threadId) {
+      _threadId = widget.threadId;
+      _expanded = false;
+      _knownIds = nextIds;
+      return;
+    }
+    final added = nextIds.difference(_knownIds);
+    if (added.isNotEmpty) {
+      _expanded = true;
+    }
+    _knownIds = nextIds;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.patches.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final scheme = Theme.of(context).colorScheme;
+    final colors = AppColors.of(context);
+    final total = widget.patches.length;
+    final pending = widget.patches
+        .where((p) => p.status == CodingPatchStatus.pending)
+        .length;
+    final badge = '未適用 $pending／全 $total';
+    final maxListHeight = MediaQuery.sizeOf(context).height * 0.35;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+      child: Container(
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: colors.subtleBorder),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            InkWell(
+              onTap: () => setState(() => _expanded = !_expanded),
+              borderRadius: BorderRadius.circular(6),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+                child: Row(
+                  children: [
+                    Icon(
+                      _expanded ? Icons.expand_more : Icons.chevron_right,
+                      size: 18,
+                      color: colors.contentMuted,
+                    ),
+                    const SizedBox(width: 2),
+                    Text(
+                      'カード一覧',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        color: colors.contentMuted,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        badge,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: colors.contentForeground,
+                        ),
+                      ),
+                    ),
+                    if (pending > 0)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.primaryContainer,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          '$pending',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: scheme.onPrimaryContainer,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            if (_expanded) ...[
+              const Divider(height: 1),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxListHeight),
+                child: ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+                  shrinkWrap: true,
+                  itemCount: widget.patches.length,
+                  itemBuilder: (context, index) {
+                    final patch = widget.patches[index];
+                    return _PatchCard(
+                      patch: patch,
+                      onReplaceSelection: widget.onReplaceSelection,
+                      onInsertAtCursor: widget.onInsertAtCursor,
+                    );
+                  },
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _PatchCard extends StatelessWidget {
   const _PatchCard({
     required this.patch,

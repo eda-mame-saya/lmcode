@@ -26,6 +26,9 @@ class CodingUiSettingsLocalDataSource {
   static const _prefHarness = 'coding_ui_harness';
   static const _prefNovel = 'coding_ui_novel';
   static const _prefWebLibraryDocs = 'coding_ui_web_library_docs_enabled';
+  static const _prefWebCommunitySearch =
+      'coding_ui_web_community_search_enabled';
+  static const _prefOutboundErrorLogs = 'coding_ui_outbound_error_logs_enabled';
   static const _prefPatternCoding = 'coding_pattern_coding';
   static const _prefPatternWriting = 'coding_pattern_writing';
   static const _prefPatternAppliedSystem = 'coding_pattern_applied_system';
@@ -159,6 +162,24 @@ class CodingUiSettingsLocalDataSource {
 
   Future<void> saveWebLibraryDocsEnabled(bool enabled) async {
     await _preferences.setBool(_prefWebLibraryDocs, enabled);
+  }
+
+  /// 許可リスト型コミュニティ検索。既定 OFF（明示 ON が必要）。
+  bool loadWebCommunitySearchEnabled() {
+    return _preferences.getBool(_prefWebCommunitySearch) ?? false;
+  }
+
+  Future<void> saveWebCommunitySearchEnabled(bool enabled) async {
+    await _preferences.setBool(_prefWebCommunitySearch, enabled);
+  }
+
+  /// 正規化後のエラー要約を外向き検索に載せてよいか。既定 OFF（R4）。
+  bool loadOutboundErrorLogsEnabled() {
+    return _preferences.getBool(_prefOutboundErrorLogs) ?? false;
+  }
+
+  Future<void> saveOutboundErrorLogsEnabled(bool enabled) async {
+    await _preferences.setBool(_prefOutboundErrorLogs, enabled);
   }
 
   /// 運用パターンの選択（未設定は系統ごとに「標準」）。

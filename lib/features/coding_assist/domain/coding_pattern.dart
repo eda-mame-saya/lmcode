@@ -46,10 +46,10 @@ enum CodingPatternSystem {
   }
 }
 
-/// Web 参照の強さ（14 DR-14）。**現状は未適用**（機能側が未実装）。将来の接続用。
+/// Web 参照の強さ（14 DR-14）。`CodingRetrieveCapabilities` 経由で tool に適用。
 enum CodingWebMode { off, onDemand, failOnly, docs, docsCommunity }
 
-/// ローカル RAG の深さ（14 DR-14）。**現状は未適用**（11 の R1〜R4 が未実装）。
+/// ローカル RAG の深さ（14 DR-14）。`CodingRetrieveCapabilities` 経由で tool に適用。
 enum CodingRagDepth { recent, keyword, workspace, deep }
 
 /// ユーザーが選ぶ運用パターン（系統ごとに 1 つ）。
@@ -112,10 +112,10 @@ class CodingPatternProfile extends Equatable {
   /// 展開後のハーネス全値。
   final CodingHarnessSettings harness;
 
-  /// 将来接続用（現状は未適用）。
+  /// Web 参照の天井（ユーザー設定でさらに絞れる）。
   final CodingWebMode webMode;
 
-  /// 将来接続用（現状は未適用）。
+  /// ローカル RAG の深さ。
   final CodingRagDepth ragDepth;
 
   /// UI の説明（実際に効いている項目のみ記載）。
@@ -182,7 +182,9 @@ abstract final class CodingPatternProfiles {
         ),
         webMode: CodingWebMode.failOnly,
         ragDepth: CodingRagDepth.recent,
-        summary: '待たせない。小さな修正・質問向け。ctx 32k・短いループ・検証は薄め。',
+        summary:
+            '待たせない。小さな修正・質問向け。ctx 32k・短いループ・検証は薄め。'
+            'Web は失敗時のみ・ローカルは直近中心。',
       ),
       CodingPatternLevel.standard => CodingPatternProfile(
         system: CodingPatternSystem.coding,
@@ -208,7 +210,9 @@ abstract final class CodingPatternProfiles {
         ),
         webMode: CodingWebMode.docs,
         ragDepth: CodingRagDepth.workspace,
-        summary: '日常の実装・修正向け。ctx 64k・標準のループと検証（最大 3 セット）。',
+        summary:
+            '日常の実装・修正向け。ctx 64k・標準のループと検証（最大 3 セット）。'
+            'Web は版付き Docs・ローカルは WS 索引＋メモ。',
       ),
       CodingPatternLevel.deep => CodingPatternProfile(
         system: CodingPatternSystem.coding,
@@ -234,7 +238,9 @@ abstract final class CodingPatternProfiles {
         ),
         webMode: CodingWebMode.docsCommunity,
         ragDepth: CodingRagDepth.deep,
-        summary: '横断調査・根拠厚め。ctx 128k・読取と履歴を厚く・検証 4 セット。思考は使いません。',
+        summary:
+            '横断調査・根拠厚め。ctx 128k・読取と履歴を厚く・検証 4 セット。'
+            'Web は Docs＋コミュニティ（許可時）・ローカルはログ／上流メモ厚め。思考は使いません。',
       ),
     };
   }
@@ -270,7 +276,8 @@ abstract final class CodingPatternProfiles {
         ),
         webMode: CodingWebMode.off,
         ragDepth: CodingRagDepth.keyword,
-        summary: '短文・言い換え向け。ctx 32k・短いループ。思考は使いません。',
+        summary:
+            '短文・言い換え向け。ctx 32k・短いループ。Web オフ・ローカルはキーワード。思考は使いません。',
       ),
       CodingPatternLevel.standard => CodingPatternProfile(
         system: CodingPatternSystem.writing,
@@ -293,7 +300,9 @@ abstract final class CodingPatternProfiles {
         ),
         webMode: CodingWebMode.onDemand,
         ragDepth: CodingRagDepth.workspace,
-        summary: '通常の文書作成・修正向け。ctx 64k・履歴を長めに保持。思考は使いません。',
+        summary:
+            '通常の文書作成・修正向け。ctx 64k・履歴を長めに保持。'
+            'Web は必要時・ローカルは WS／メモ。思考は使いません。',
       ),
       CodingPatternLevel.deep => CodingPatternProfile(
         system: CodingPatternSystem.writing,
@@ -316,7 +325,9 @@ abstract final class CodingPatternProfiles {
         ),
         webMode: CodingWebMode.docsCommunity,
         ragDepth: CodingRagDepth.deep,
-        summary: '長文の一貫・構成向け。ctx 128k・履歴を厚く保持。思考を使います（切替時は再起動）。',
+        summary:
+            '長文の一貫・構成向け。ctx 128k・履歴を厚く保持。'
+            'Web は Docs＋コミュニティ（許可時）・ローカル厚め。思考を使います（切替時は再起動）。',
       ),
     };
   }

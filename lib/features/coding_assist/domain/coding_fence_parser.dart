@@ -29,6 +29,48 @@ abstract final class CodingFenceParser {
     r'置換範囲\s*[:：]\s*(\d+)\s*[-–—~〜]\s*(\d+)',
   );
 
+  /// 開いたままの tool フェンスの先頭行。
+  static final _toolFenceOpen = RegExp(r'```tool[ \t]*\r?\n');
+
+  /// 閉じている tool フェンス。出現順。`group(1)` が中身。
+  static Iterable<RegExpMatch> closedToolFences(String text) =>
+      _toolFence.allMatches(text);
+
+  /// 閉じている Begin/End Patch。出現順。`group(1)` が Begin と End のあいだ。
+  static Iterable<RegExpMatch> closedPatchBlocks(String text) =>
+      _patchBlock.allMatches(text);
+
+  /// Update/Add File 見出しが無く、カードにならなかった閉じ Patch の数。
+  ///
+  /// 小さいモデルは Begin/End だけ書いてパス行を落とすことがある。
+  static int headerlessClosedPatchCount(String text) {
+    var count = 0;
+    for (final match in _patchBlock.allMatches(text)) {
+      final body = match.group(1) ?? '';
+      if (body.trim().isEmpty) continue;
+      if (_fileHeader.firstMatch(body) == null) count++;
+    }
+    return count;
+  }
+
+  /// 応答の末尾で閉じ忘れた tool フェンス。中身が呼び出しとして読めるときだけ返す。
+  ///
+  /// 小さいモデルは JSON を書いた直後に生成を終え、閉じの ``` を落とすことがある。
+  /// 読めない中身（途中で切れた JSON）は呼び出しにしない。
+  static ({int start, CodingToolCall call})? trailingOpenToolCall(String text) {
+    var from = 0;
+    for (final m in _toolFence.allMatches(text)) {
+      from = m.end;
+    }
+    final open = _toolFenceOpen.firstMatch(text.substring(from));
+    if (open == null) return null;
+    final body = text.substring(from + open.end).trim();
+    if (body.isEmpty || body.contains('```')) return null;
+    final call = CodingToolCall.tryParseJson(body);
+    if (call == null) return null;
+    return (start: from + open.start, call: call);
+  }
+
   static CodingFenceParseResult parse(String assistantText) {
     final tools = <CodingToolCall>[];
     for (final m in _toolFence.allMatches(assistantText)) {
@@ -37,6 +79,8 @@ abstract final class CodingFenceParser {
       final call = CodingToolCall.tryParseJson(body);
       if (call != null) tools.add(call);
     }
+    final trailing = trailingOpenToolCall(assistantText);
+    if (trailing != null) tools.add(trailing.call);
 
     final found = <CodingProposedPatch>[];
     for (final m in _patchBlock.allMatches(assistantText)) {
@@ -73,7 +117,10 @@ abstract final class CodingFenceParser {
     // 同一応答内の重複（モデルが同じ Add File を2回書く）を1枚に畳む。
     final patches = mergePatches(const [], found);
 
-    final display = assistantText
+    final displaySource = trailing == null
+        ? assistantText
+        : assistantText.substring(0, trailing.start);
+    final display = displaySource
         .replaceAll(_toolFence, '')
         .replaceAll(_patchBlock, '')
         .trim();

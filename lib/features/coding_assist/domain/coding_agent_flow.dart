@@ -122,6 +122,10 @@ class CodingAgentFlowInput {
     this.maxReproposals = 1,
     this.readFilesPerBatch = 5,
     this.patternLabel = '',
+    this.webModeLabel = '',
+    this.ragDepthLabel = '',
+    this.communitySearch = false,
+    this.failDrivenWeb = false,
   });
 
   final List<CodingPromptAction> actions;
@@ -140,6 +144,18 @@ class CodingAgentFlowInput {
 
   /// 例: `コーディング・標準`。
   final String patternLabel;
+
+  /// 例: `Docs`／`失敗時のみ`。
+  final String webModeLabel;
+
+  /// 例: `WS 索引＋メモ`。
+  final String ragDepthLabel;
+
+  /// コミュニティ検索が実効 ON か（通常ターン）。
+  final bool communitySearch;
+
+  /// 検証失敗時の事例検索（A2）をパターンが許容するか。
+  final bool failDrivenWeb;
 }
 
 class CodingAgentFlowPreview {
@@ -332,6 +348,16 @@ abstract final class CodingAgentFlow {
       );
     }
 
+    if (expectsPatch && i.webLibraryDocs) {
+      steps.add(
+        const CodingFlowStep(
+          CodingFlowStepKind.docs,
+          'レジストリ／API ガード（存在する API か）',
+          detail: 'ローカル依存に無い Type.method はカードにせず1回書き直し',
+        ),
+      );
+    }
+
     // 5. 書き込み
     CodingFlowWrites writes = CodingFlowWrites.none;
     if (expectsPatch) {
@@ -389,14 +415,23 @@ abstract final class CodingAgentFlow {
       if (i.autoApply) {
         loop = CodingFlowLoop(
           maxSets: i.maxVerifySets,
-          steps: const [
-            CodingFlowStep(
+          steps: [
+            const CodingFlowStep(
               CodingFlowStepKind.fix,
               '失敗ログの該当ファイルをアプリが先に渡す',
             ),
-            CodingFlowStep(CodingFlowStepKind.fix, '修正 Patch を生成'),
-            CodingFlowStep(CodingFlowStepKind.apply, '自動適用'),
-            CodingFlowStep(CodingFlowStepKind.analyze, 'analyze → test をやり直し'),
+            if (i.failDrivenWeb)
+              const CodingFlowStep(
+                CodingFlowStepKind.docs,
+                '正規化したエラー語で事例検索（許可リスト）',
+                detail: '失敗時だけ。結果を修正依頼に添付してから再生成',
+              ),
+            const CodingFlowStep(CodingFlowStepKind.fix, '修正 Patch を生成'),
+            const CodingFlowStep(CodingFlowStepKind.apply, '自動適用'),
+            const CodingFlowStep(
+              CodingFlowStepKind.analyze,
+              'analyze → test をやり直し',
+            ),
           ],
         );
         endings.add(
@@ -512,6 +547,11 @@ abstract final class CodingAgentFlow {
       if (i.patternLabel.isNotEmpty) i.patternLabel,
       '往復 最大 ${i.maxRounds}',
       if (verifyRuns && i.autoApply) '検証 最大 ${i.maxVerifySets} セット',
+      if (i.webModeLabel.isNotEmpty)
+        'Web ${i.webModeLabel}'
+        '${i.communitySearch ? '（コミュニティ可）' : ''}'
+        '${i.failDrivenWeb ? '・失敗時事例検索' : ''}',
+      if (i.ragDepthLabel.isNotEmpty) 'ローカル ${i.ragDepthLabel}',
     ];
 
     return CodingAgentFlowPreview(
