@@ -48,6 +48,7 @@ void main() {
         ragDepth: CodingRagDepth.workspace,
         userDocsEnabled: true,
         userCommunityEnabled: false,
+        userUrlFetchEnabled: true,
         allowOutboundErrorLogs: false,
       );
       expect(normal.community, isFalse);
@@ -59,6 +60,7 @@ void main() {
         ragDepth: CodingRagDepth.workspace,
         userDocsEnabled: true,
         userCommunityEnabled: false,
+        userUrlFetchEnabled: true,
         allowOutboundErrorLogs: false,
         failContext: true,
       );
@@ -74,6 +76,7 @@ void main() {
           ragDepth: CodingRagDepth.keyword,
           userDocsEnabled: true,
           userCommunityEnabled: true,
+        userUrlFetchEnabled: true,
           allowOutboundErrorLogs: true,
           failContext: true,
         );

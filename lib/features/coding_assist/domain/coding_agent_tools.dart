@@ -15,6 +15,7 @@ import 'coding_retrieve_policy.dart';
 import 'coding_symbol_format.dart';
 import 'coding_symbol_index.dart';
 import 'coding_text_file.dart';
+import 'coding_url_fetch.dart';
 import 'coding_workspace_scan.dart';
 
 /// 版付きライブラリ docs 取得。未設定なら tool は案内のみ返す。
@@ -25,6 +26,10 @@ typedef CodingLibraryDocsFetch =
       String? version,
       String ecosystem,
     });
+
+/// ユーザー提示 URL の本文取得。
+typedef CodingUrlFetch =
+    Future<String> Function({required String url, int? maxChars});
 
 /// 許可リスト型コミュニティ検索。
 typedef CodingCommunitySearchFetch =
@@ -86,7 +91,7 @@ String codingFixedPromptCompletion(List<CodingPromptAction> actions) {
     if (update && add) {
       buf.write(
         '既に読んだ本文で Begin/End Patch を出してください。'
-        '既存の修正は Update File、新規ファイルは Add File です。'
+        '必ず *** End Patch で閉じる。既存の修正は Update File、新規ファイルは Add File です。'
         'Add File のパスはディレクトリ付きです。ファイル名だけは不可です。',
       );
     } else if (add) {
@@ -94,18 +99,21 @@ String codingFixedPromptCompletion(List<CodingPromptAction> actions) {
           !set.contains(CodingPromptAction.expectFileOutput) &&
           !set.contains(CodingPromptAction.expectDocumentCreate)) {
         buf.write(
-          '既に読んだ本文で Begin/End Patch を出してください。'
+          '既に読んだ本文で Begin/End Patch を出してください。必ず *** End Patch で閉じる。'
           'エラー再現用は Add File（test/ 配下のディレクトリ付き相対パス）です。'
           '本番コードの Update はこのターンでは出さないでください。',
         );
       } else {
         buf.write(
-          '既に読んだ本文で Begin/End Patch を出してください。'
+          '既に読んだ本文で Begin/End Patch を出してください。必ず *** End Patch で閉じる。'
           '新規は Add File です。パスはディレクトリ付きの相対パスです。ファイル名だけは不可です。',
         );
       }
     } else {
-      buf.write('既に読んだ本文で Begin/End Patch を出してください。既存の修正は Update File です。');
+      buf.write(
+        '既に読んだ本文で Begin/End Patch を出してください。必ず *** End Patch で閉じる。'
+        '既存の修正は Update File です。',
+      );
     }
     final documentOnly =
         (set.contains(CodingPromptAction.expectDocumentCreate) ||
@@ -145,7 +153,7 @@ bool _wantsPatch(Set<CodingPromptAction> actions) {
 
 /// 固定プロンプトが求める成果物が応答に無いか。
 /// 形を決めない送信では false（読み取り続行の判定は別）。
-/// パッチを求める＋は、Begin と End と Update／Add が揃って初めて成果物とみなす。
+/// パッチを求める＋は、Update／Add があり、閉じているか末尾未閉じをカード化できるとき成果物あり。
 bool codingReplyMissesFixedPrompt(
   String reply,
   List<CodingPromptAction> actions,
@@ -164,16 +172,19 @@ bool codingReplyMissesFixedPrompt(
     return !hasPurpose || !hasTask;
   }
   if (_wantsPatch(set)) {
-    final closed =
-        text.contains('*** Begin Patch') && text.contains('*** End Patch');
     final hasFile =
         text.contains('*** Update File') || text.contains('*** Add File');
-    return !closed || !hasFile;
+    if (!hasFile) return true;
+    final closed =
+        text.contains('*** Begin Patch') && text.contains('*** End Patch');
+    if (closed) return false;
+    // End 忘れでも救済できる末尾未閉じなら成果物あり
+    return !CodingFenceParser.canSalvageTrailingOpenPatch(text);
   }
   return false;
 }
 
-/// Begin の数が End より多い。パーサは End の無い Patch をカードにしない。
+/// Begin の数が End より多い。
 bool codingReplyHasUnclosedPatch(String reply) {
   final begin = '*** Begin Patch'.allMatches(reply).length;
   final end = '*** End Patch'.allMatches(reply).length;
@@ -184,9 +195,15 @@ bool codingReplyHasUnclosedPatch(String reply) {
 bool codingReplyHasHeaderlessPatch(String reply) =>
     CodingFenceParser.headerlessClosedPatchCount(reply) > 0;
 
-/// 閉じ忘れ、またはファイル見出し落ちの Patch があり、カードが 0 件。
-bool codingReplyHasBrokenPatchFormat(String reply) =>
-    codingReplyHasUnclosedPatch(reply) || codingReplyHasHeaderlessPatch(reply);
+/// 書き直しが必要な壊れた Patch 形式。
+///
+/// 末尾の未閉じでも Update／Add と -/+ があればパーサがカード化するので、
+/// その場合は壊れた形式に数えない。
+bool codingReplyHasBrokenPatchFormat(String reply) {
+  if (codingReplyHasHeaderlessPatch(reply)) return true;
+  if (!codingReplyHasUnclosedPatch(reply)) return false;
+  return !CodingFenceParser.canSalvageTrailingOpenPatch(reply);
+}
 
 /// 説明だけの＋は、閉じ忘れの Patch を完成させない。
 bool codingMayRetryUnclosedPatch(List<CodingPromptAction> actions) {
@@ -293,6 +310,7 @@ void _writeRequestAndPromptLabels(
     CodingPromptAction.reproduceError,
     CodingPromptAction.programAnalyze,
     CodingPromptAction.fetchLatestDocs,
+    CodingPromptAction.fetchUrlInvestigate,
     CodingPromptAction.concise,
   ];
   final labels = [
@@ -749,6 +767,7 @@ final class CodingAgentTools {
     this.symbols,
     this.webLibraryDocsEnabled = true,
     this.libraryDocsFetch,
+    this.urlFetch,
     this.capabilities,
     this.communitySearchFetch,
     this.localRetrieveFetch,
@@ -775,6 +794,7 @@ final class CodingAgentTools {
   final CodingSymbolIndex? symbols;
   final bool webLibraryDocsEnabled;
   final CodingLibraryDocsFetch? libraryDocsFetch;
+  final CodingUrlFetch? urlFetch;
   final CodingRetrieveCapabilities? capabilities;
   final CodingCommunitySearchFetch? communitySearchFetch;
   final CodingLocalRetrieveFetch? localRetrieveFetch;
@@ -1128,6 +1148,8 @@ final class CodingAgentTools {
         return _symbolAt('find_references', args);
       case 'fetch_library_docs':
         return _fetchLibraryDocs(args);
+      case 'fetch_url':
+        return _fetchUrl(args);
       case 'check_package_api':
         return _checkPackageApi(args);
       case 'search_community':
@@ -1141,10 +1163,42 @@ final class CodingAgentTools {
       case 'retrieve_upstream_memo':
         return _retrieveUpstreamMemo(args);
       case 'propose_patch':
-        return 'propose_patch は応答内の Begin/End Patch で提案してください（ツール実行不要）';
+      case 'apply_patch':
+        return _proposePatch(args);
       default:
         return '未知のツール: $name';
     }
+  }
+
+  /// 変更案の受け取り。カード化はフェンスパース側。ここは検証メッセージのみ。
+  String _proposePatch(Map<String, dynamic> args) {
+    final input = '${args['input'] ?? args['patch'] ?? args['diff'] ?? ''}'
+        .trim();
+    if (input.isEmpty) {
+      return 'propose_patch の input が空です。'
+          '*** Begin Patch 〜 *** End Patch を input に入れるか、'
+          '応答本文に Begin/End Patch を直接書いてください。';
+    }
+    final patches = CodingFenceParser.patchesFromProposePatchArgs(args);
+    if (patches.isNotEmpty) {
+      final paths = patches.map((p) => p.relativePath).join(', ');
+      return '変更案を受け付けました（$paths）。下のカードから適用／作成できます。'
+          '続けて read_file は不要です。';
+    }
+    if (input.contains('*** Begin Patch') &&
+        !input.contains('*** End Patch') &&
+        !CodingFenceParser.canSalvageTrailingOpenPatch(input)) {
+      return '*** End Patch が無く、カード化できません。'
+          '*** Update File: または *** Add File: と -/+ を含め、'
+          '*** End Patch まで書き直してください。';
+    }
+    if (!input.contains('*** Update File') &&
+        !input.contains('*** Add File')) {
+      return '*** Update File: または *** Add File: の行が無いためカード化できません。'
+          '見出しを付けて Begin/End Patch を書き直してください。';
+    }
+    return 'propose_patch の内容からカードを作れませんでした。'
+        '応答本文に *** Begin Patch 〜 *** End Patch を直接書く方法でも構いません。';
   }
 
   bool get _docsAllowed =>
@@ -1169,6 +1223,35 @@ final class CodingAgentTools {
       version: version.isEmpty ? null : version,
       ecosystem: ecosystem.isEmpty ? 'auto' : ecosystem,
     );
+  }
+
+  bool get _urlFetchAllowed =>
+      urlFetch != null && (capabilities?.fetchUrl ?? false);
+
+  Future<String> _fetchUrl(Map<String, dynamic> args) async {
+    if (!_urlFetchAllowed) {
+      return 'fetch_url は現在のパターン／設定では使えません。'
+          '歯車の「URL からページを取得」と、Web 参照がオフでないパターンを確認してください。';
+    }
+    final url = '${args['url'] ?? args['uri'] ?? args['href'] ?? ''}'.trim();
+    if (url.isEmpty) return 'url が空です';
+    if (codingParseFetchableUrl(url) == null) {
+      return codingUrlFetchFail(
+        url: url,
+        message: 'http/https の URL のみ取得できます（file:// 等は不可）',
+      );
+    }
+    final maxRaw = args['max_chars'] ?? args['maxChars'];
+    int? maxChars;
+    if (maxRaw is int) {
+      maxChars = maxRaw;
+    } else if (maxRaw != null) {
+      maxChars = int.tryParse('$maxRaw');
+    }
+    if (maxChars != null && maxChars > codingUrlFetchMaxChars) {
+      maxChars = codingUrlFetchMaxChars;
+    }
+    return urlFetch!(url: url, maxChars: maxChars);
   }
 
   bool get _registryAllowed =>

@@ -5,6 +5,7 @@ import 'coding_workspace_kind.dart';
 enum CodingFlowStepKind {
   send,
   docs,
+  urlFetch,
   read,
   generate,
   apply,
@@ -117,6 +118,7 @@ class CodingAgentFlowInput {
     this.autoApply = false,
     this.autoAllowReadFile = false,
     this.webLibraryDocs = false,
+    this.webUrlFetch = false,
     this.maxRounds = 12,
     this.maxVerifySets = 3,
     this.maxReproposals = 1,
@@ -135,6 +137,9 @@ class CodingAgentFlowInput {
   final bool autoApply;
   final bool autoAllowReadFile;
   final bool webLibraryDocs;
+
+  /// ユーザー提示 URL の `fetch_url` が使えるか。
+  final bool webUrlFetch;
 
   /// モデル往復の上限（自動実行 ON は OFF／ON の大きい方）。
   final int maxRounds;
@@ -279,6 +284,19 @@ abstract final class CodingAgentFlow {
           detail: i.webLibraryDocs
               ? 'fetch_library_docs を最初に呼び、版付きの根拠を得てから回答'
               : '歯車の「版付きライブラリ docs」が OFF のため、実際には取得できません',
+        ),
+      );
+    }
+
+    // 2b. URL 取得
+    if (a.contains(CodingPromptAction.fetchUrlInvestigate)) {
+      steps.add(
+        CodingFlowStep(
+          CodingFlowStepKind.urlFetch,
+          '貼った URL のページを取得',
+          detail: i.webUrlFetch
+              ? 'fetch_url を最初に呼び、本文を根拠にしてから回答（検索 API なし）'
+              : '歯車の「URL からページを取得」が OFF のため、実際には取得できません',
         ),
       );
     }

@@ -9,6 +9,7 @@ final class CodingRetrieveCapabilities {
   const CodingRetrieveCapabilities({
     required this.docs,
     required this.community,
+    required this.fetchUrl,
     required this.failDrivenWeb,
     required this.failDrivenActive,
     required this.localWorkspace,
@@ -22,6 +23,9 @@ final class CodingRetrieveCapabilities {
 
   /// 許可リスト型のコミュニティ検索（W1／A2）。
   final bool community;
+
+  /// ユーザー提示 URL の `fetch_url`（15。検索 API なし）。
+  final bool fetchUrl;
 
   /// パターンが失敗駆動 Web を許容するか（web_mode ≠ off）。
   final bool failDrivenWeb;
@@ -49,14 +53,17 @@ final class CodingRetrieveCapabilities {
   /// [webMode] とユーザー設定から能力を合成する。
   ///
   /// [forceDocs]: 「最新の情報を取得して調査」など、ユーザーが明示したとき。
+  /// [forceFetchUrl]: 「URL を読んで調査」またはメッセージ内に URL があるとき。
   /// [failContext]: 検証失敗の再修正ターン。
   static CodingRetrieveCapabilities resolve({
     required CodingWebMode webMode,
     required CodingRagDepth ragDepth,
     required bool userDocsEnabled,
     required bool userCommunityEnabled,
+    required bool userUrlFetchEnabled,
     required bool allowOutboundErrorLogs,
     bool forceDocs = false,
+    bool forceFetchUrl = false,
     bool failContext = false,
   }) {
     final docs =
@@ -75,6 +82,15 @@ final class CodingRetrieveCapabilities {
       CodingWebMode.failOnly || CodingWebMode.docs => failContext,
       _ => false,
     };
+
+    // URL 取得: off 以外。必要時／失敗時のみは明示（＋または URL 貼付）のとき。
+    final fetchUrl =
+        userUrlFetchEnabled &&
+        switch (webMode) {
+          CodingWebMode.off => false,
+          CodingWebMode.onDemand || CodingWebMode.failOnly => forceFetchUrl,
+          CodingWebMode.docs || CodingWebMode.docsCommunity => true,
+        };
 
     final failDriven = switch (webMode) {
       CodingWebMode.off => false,
@@ -100,6 +116,7 @@ final class CodingRetrieveCapabilities {
     return CodingRetrieveCapabilities(
       docs: docs,
       community: community,
+      fetchUrl: fetchUrl,
       failDrivenWeb: failDriven,
       failDrivenActive: failDrivenActive,
       localWorkspace: localWorkspace,

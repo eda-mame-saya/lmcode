@@ -66,6 +66,9 @@ enum CodingCustomPromptId {
   /// ＋ 最新の情報を取得して調査。
   fetchLatestDocs,
 
+  /// ＋ URL を読んで調査。
+  fetchUrlInvestigate,
+
   /// ＋ タスク分解。
   taskDecompose,
 
@@ -106,6 +109,7 @@ enum CodingCustomPromptId {
         expectDocumentEdit ||
         programAnalyze ||
         fetchLatestDocs ||
+        fetchUrlInvestigate ||
         taskDecompose ||
         taskEvaluate ||
         runFlutterVerify =>
@@ -140,6 +144,7 @@ enum CodingCustomPromptId {
         expectDocumentEdit => '修正ドキュメント提案を期待',
         programAnalyze => 'プログラム分析',
         fetchLatestDocs => '最新の情報を取得して調査',
+        fetchUrlInvestigate => 'URL を読んで調査',
         taskDecompose => 'タスク分解',
         taskEvaluate => 'タスク評価',
         runFlutterVerify => 'テストを実行',
@@ -172,6 +177,7 @@ enum CodingCustomPromptId {
         expectDocumentEdit => '＋「修正ドキュメント提案を期待」の形式ルール。',
         programAnalyze => '＋「プログラム分析」の指示。',
         fetchLatestDocs => '＋「最新の情報を取得して調査」の指示（fetch_library_docs 必須）。',
+        fetchUrlInvestigate => '＋「URL を読んで調査」の指示（fetch_url 必須）。',
         taskDecompose => '＋「タスク分解」の指示。',
         taskEvaluate => 'タスク評価用の別会話指示。',
         runFlutterVerify => '＋「テストを実行」の指示。',

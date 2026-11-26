@@ -29,10 +29,16 @@ CodingAgentFlowInput _agentFlowInputFrom(CodingAssistState state) {
     ragDepth: profile.ragDepth,
     userDocsEnabled: state.webLibraryDocsEnabled,
     userCommunityEnabled: state.webCommunitySearchEnabled,
+    userUrlFetchEnabled: state.webUrlFetchEnabled,
     allowOutboundErrorLogs: state.outboundErrorLogsEnabled,
     forceDocs: state.appliedPromptActions.contains(
       CodingPromptAction.fetchLatestDocs,
     ),
+    forceFetchUrl: state.appliedPromptActions.contains(
+          CodingPromptAction.fetchUrlInvestigate,
+        ) ||
+        state.draft.contains('http://') ||
+        state.draft.contains('https://'),
   );
   return CodingAgentFlowInput(
     actions: state.appliedPromptActions,
@@ -42,6 +48,7 @@ CodingAgentFlowInput _agentFlowInputFrom(CodingAssistState state) {
     autoApply: auto,
     autoAllowReadFile: state.localLlm.codingAutoAllowReadFile,
     webLibraryDocs: caps.docs,
+    webUrlFetch: caps.fetchUrl,
     // 自動実行 ON の往復上限は OFF／ON の大きい方（bloc の `maxSteps` と同じ）。
     maxRounds: auto && harness.maxAgentStepsAuto > harness.maxAgentSteps
         ? harness.maxAgentStepsAuto
@@ -81,6 +88,7 @@ class _CodingAgentFlowDialog extends StatelessWidget {
                   c.localLlm.codingAutoAllowReadFile ||
               p.webLibraryDocsEnabled != c.webLibraryDocsEnabled ||
               p.webCommunitySearchEnabled != c.webCommunitySearchEnabled ||
+              p.webUrlFetchEnabled != c.webUrlFetchEnabled ||
               p.outboundErrorLogsEnabled != c.outboundErrorLogsEnabled ||
               p.harness != c.harness ||
               p.patternSelection != c.patternSelection,
@@ -292,6 +300,7 @@ class _VerdictTile extends StatelessWidget {
   return switch (kind) {
     CodingFlowStepKind.send => (icon: Icons.send, color: scheme.primary),
     CodingFlowStepKind.docs => (icon: Icons.public, color: scheme.primary),
+    CodingFlowStepKind.urlFetch => (icon: Icons.link, color: scheme.primary),
     CodingFlowStepKind.read => (
       icon: Icons.description_outlined,
       color: scheme.primary,

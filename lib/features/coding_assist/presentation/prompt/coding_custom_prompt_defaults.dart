@@ -112,6 +112,8 @@ abstract final class CodingCustomPromptDefaults {
         return codingAssistProgramAnalyzePrompt('', applyCustom: false);
       case CodingCustomPromptId.fetchLatestDocs:
         return codingAssistFetchLatestDocsPrompt('', applyCustom: false);
+      case CodingCustomPromptId.fetchUrlInvestigate:
+        return codingAssistFetchUrlInvestigatePrompt('', applyCustom: false);
       case CodingCustomPromptId.taskDecompose:
         return codingAssistTaskDecomposePrompt(
           '',

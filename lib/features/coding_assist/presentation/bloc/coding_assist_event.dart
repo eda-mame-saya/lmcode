@@ -156,9 +156,27 @@ final class CodingAssistRejectPatchRequested extends CodingAssistEvent {
   List<Object?> get props => [patchId];
 }
 
-/// 人手置換／挿入／自動適用／作成のあと、カードを消さず applied にする。
+/// 人手置換／挿入／作成のあと、カードを消さず applied にする。
 final class CodingAssistMarkPatchAppliedRequested extends CodingAssistEvent {
   const CodingAssistMarkPatchAppliedRequested(this.patchId);
+  final String patchId;
+
+  @override
+  List<Object?> get props => [patchId];
+}
+
+/// エディタ仮適用（staged）を Keep＝確定する。
+final class CodingAssistKeepStagedPatchRequested extends CodingAssistEvent {
+  const CodingAssistKeepStagedPatchRequested(this.patchId);
+  final String patchId;
+
+  @override
+  List<Object?> get props => [patchId];
+}
+
+/// エディタ仮適用（staged）を Undo＝適用前に戻す。
+final class CodingAssistUndoStagedPatchRequested extends CodingAssistEvent {
+  const CodingAssistUndoStagedPatchRequested(this.patchId);
   final String patchId;
 
   @override
@@ -371,6 +389,15 @@ final class CodingAssistWebLibraryDocsChanged extends CodingAssistEvent {
 /// 許可リスト型コミュニティ検索の ON/OFF（パターン天井の内側）。
 final class CodingAssistWebCommunitySearchChanged extends CodingAssistEvent {
   const CodingAssistWebCommunitySearchChanged(this.enabled);
+  final bool enabled;
+
+  @override
+  List<Object?> get props => [enabled];
+}
+
+/// ユーザー提示 URL のページ取得（`fetch_url`）の ON/OFF。
+final class CodingAssistWebUrlFetchChanged extends CodingAssistEvent {
+  const CodingAssistWebUrlFetchChanged(this.enabled);
   final bool enabled;
 
   @override

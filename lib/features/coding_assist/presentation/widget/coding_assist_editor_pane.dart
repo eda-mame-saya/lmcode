@@ -688,6 +688,8 @@ class _EditorPaneState extends State<_EditorPane> {
             ],
           ),
         ),
+        if (_stagedPatchForActiveTab case final staged?)
+          _StagedPatchReviewBanner(patch: staged),
         Expanded(
           child: ColoredBox(
             color: bg,
@@ -703,6 +705,34 @@ class _EditorPaneState extends State<_EditorPane> {
     );
   }
 
+  CodingProposedPatch? get _stagedPatchForActiveTab {
+    final path = state.activeTabPath?.replaceAll('\\', '/');
+    if (path == null) return null;
+    for (final patch in state.pendingPatches) {
+      if (patch.isStaged &&
+          patch.relativePath.replaceAll('\\', '/') == path) {
+        return patch;
+      }
+    }
+    return null;
+  }
+
+  /// 新旧本文が揃っている staged だけインライン差分表示。
+  CodingProposedPatch? _stagedPatchForInlineDiff(String? path) {
+    final normalized = path?.replaceAll('\\', '/');
+    if (normalized == null) return null;
+    for (final patch in state.pendingPatches) {
+      if (!patch.isStaged) continue;
+      if (patch.relativePath.replaceAll('\\', '/') != normalized) continue;
+      if (patch.stagedBeforeContent == null ||
+          patch.stagedAfterContent == null) {
+        return null;
+      }
+      return patch;
+    }
+    return null;
+  }
+
   Widget _buildEditorSurface({
     required bool inPreview,
     required CodingPreviewKind? previewKind,
@@ -711,8 +741,15 @@ class _EditorPaneState extends State<_EditorPane> {
   }) {
     final leftPath = _displayLeftPath;
     final leftController = _optionalLeftController;
+    final stagedLeft = _stagedPatchForInlineDiff(leftPath);
     final left = leftPath == null || leftController == null
         ? const Center(child: Text('左に表示するファイルがありません'))
+        : stagedLeft != null
+        ? _StagedInlineDiffView(
+            key: ValueKey('staged-diff-${stagedLeft.id}'),
+            patch: stagedLeft,
+            fontSize: state.uiFontSizes.editor,
+          )
         : inPreview && previewKind != null
         ? CodingMarkupPreviewPane(
             kind: previewKind,
@@ -1602,4 +1639,222 @@ class _NovelNewLineAction extends CallbackAction<CodeShortcutNewLineIntent> {
 
   @override
   bool consumesKey(CodeShortcutNewLineIntent intent) => !controller.isComposing;
+}
+
+/// 仮適用中の変更をエディタ上で Keep／Undo するバー。
+class _StagedPatchReviewBanner extends StatelessWidget {
+  const _StagedPatchReviewBanner({required this.patch});
+
+  final CodingProposedPatch patch;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final range = patch.stagedHighlightStart != null &&
+            patch.stagedHighlightEnd != null
+        ? '（${patch.stagedHighlightStart}-${patch.stagedHighlightEnd} 行）'
+        : '';
+    return Material(
+      color: scheme.tertiaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Row(
+          children: [
+            Icon(
+              Icons.rate_review_outlined,
+              size: 18,
+              color: scheme.onTertiaryContainer,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'エディタ内に新旧差分を表示中$range。Keep で確定、Undo で戻す',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onTertiaryContainer,
+                ),
+              ),
+            ),
+            FilledButton(
+              onPressed: () => context.read<CodingAssistBloc>().add(
+                CodingAssistKeepStagedPatchRequested(patch.id),
+              ),
+              child: const Text('Keep'),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton(
+              onPressed: () => context.read<CodingAssistBloc>().add(
+                CodingAssistUndoStagedPatchRequested(patch.id),
+              ),
+              child: const Text('Undo'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// staged 中は CodeEditor の代わりに赤／緑の行差分を見せる。
+class _StagedInlineDiffView extends StatefulWidget {
+  const _StagedInlineDiffView({
+    super.key,
+    required this.patch,
+    required this.fontSize,
+  });
+
+  final CodingProposedPatch patch;
+  final double fontSize;
+
+  @override
+  State<_StagedInlineDiffView> createState() => _StagedInlineDiffViewState();
+}
+
+class _StagedInlineDiffViewState extends State<_StagedInlineDiffView> {
+  final _scroll = ScrollController();
+  List<CodingInlineDiffLine> _lines = const [];
+  int? _firstChange;
+
+  @override
+  void initState() {
+    super.initState();
+    _rebuild();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToChange());
+  }
+
+  @override
+  void didUpdateWidget(covariant _StagedInlineDiffView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.patch.id != widget.patch.id ||
+        oldWidget.patch.stagedBeforeContent !=
+            widget.patch.stagedBeforeContent ||
+        oldWidget.patch.stagedAfterContent != widget.patch.stagedAfterContent) {
+      _rebuild();
+      WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToChange());
+    }
+  }
+
+  void _rebuild() {
+    final full = CodingInlineDiff.linesFromBeforeAfter(
+      beforeContent: widget.patch.stagedBeforeContent ?? '',
+      afterContent: widget.patch.stagedAfterContent ?? '',
+    );
+    // 一致行を畳み、削除／追加が画面先頭付近で必ず見えるようにする。
+    _lines = CodingInlineDiff.collapseUnchanged(full, contextLines: 3);
+    _firstChange = CodingInlineDiff.firstChangeIndex(_lines);
+  }
+
+  void _jumpToChange() {
+    final index = _firstChange;
+    if (index == null || !_scroll.hasClients) return;
+    const lineExtent = 22.0;
+    final target = (index * lineExtent) - 80;
+    _scroll.jumpTo(target.clamp(0.0, _scroll.position.maxScrollExtent));
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final gutterW = _gutterWidth(_lines.length);
+    return ColoredBox(
+      color: colors.editorBackground,
+      child: ListView.builder(
+        controller: _scroll,
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        itemExtent: 22,
+        itemCount: _lines.length,
+        itemBuilder: (context, index) {
+          final line = _lines[index];
+          final Color? bg;
+          final Color fg;
+          final String mark;
+          final decoration = line.op == CodingInlineDiffOp.delete
+              ? TextDecoration.lineThrough
+              : null;
+          switch (line.op) {
+            case CodingInlineDiffOp.delete:
+              bg = colors.diffRemoveBackground;
+              fg = colors.diffRemoveForeground;
+              mark = '-';
+            case CodingInlineDiffOp.insert:
+              bg = colors.diffAddBackground;
+              fg = colors.diffAddForeground;
+              mark = '+';
+            case CodingInlineDiffOp.equal:
+              bg = null;
+              fg = colors.contentForeground;
+              mark = ' ';
+          }
+          final lineNo = switch (line.op) {
+            CodingInlineDiffOp.delete => line.beforeLine,
+            CodingInlineDiffOp.insert => line.afterLine,
+            CodingInlineDiffOp.equal => line.afterLine ?? line.beforeLine,
+          };
+          return ColoredBox(
+            color: bg ?? colors.editorBackground,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                SizedBox(
+                  width: gutterW,
+                  child: ColoredBox(
+                    color: colors.editorGutterBackground,
+                    child: Text(
+                      lineNo?.toString() ?? '',
+                      textAlign: TextAlign.right,
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: widget.fontSize - 1,
+                        height: 1.2,
+                        color: colors.contentMuted,
+                      ),
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: 18,
+                  child: Text(
+                    mark,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: widget.fontSize,
+                      height: 1.2,
+                      fontWeight: FontWeight.w700,
+                      color: fg,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Text(
+                    line.text,
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: widget.fontSize,
+                      height: 1.2,
+                      color: fg,
+                      decoration: decoration,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  static double _gutterWidth(int lineCount) {
+    final digits = lineCount <= 0 ? 1 : '$lineCount'.length;
+    return (digits * 8.0 + 16).clamp(28.0, 56.0);
+  }
 }

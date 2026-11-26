@@ -204,7 +204,7 @@ void main() {
       expect(cut.kept, '$paragraph\n\n別の文。');
     });
 
-    test('閉じた Patch は残し、書きかけの Patch は落とす', () {
+    test('閉じた Patch に加え、救済できる書きかけ Patch も残す', () {
       const done =
           '*** Begin Patch\n'
           '*** Update File: lib/a.dart\n'
@@ -224,10 +224,41 @@ void main() {
       final cut = codingStreamCut(text);
 
       expect(cut, isNotNull);
+      expect(cut!.actionable, isTrue);
+      expect(cut.kept, contains('lib/a.dart'));
+      expect(cut.kept, contains('lib/b.dart'));
+      final patches = CodingFenceParser.parse(cut.kept).patches;
+      expect(
+        patches.map((p) => p.relativePath).toList(),
+        ['lib/a.dart', 'lib/b.dart'],
+      );
+    });
+
+    test('見出しの無い書きかけ Patch は落とす', () {
+      const done =
+          '*** Begin Patch\n'
+          '*** Update File: lib/a.dart\n'
+          '@@\n'
+          '-old\n'
+          '+new\n'
+          '*** End Patch';
+      final text = [
+        done,
+        '*** Begin Patch',
+        '@@',
+        for (var i = 0; i < 12; i++) 'テーマカラーを確認します。',
+        '',
+      ].join('\n');
+
+      final cut = codingStreamCut(text);
+
+      expect(cut, isNotNull);
       expect(cut!.kept, done);
       expect(cut.actionable, isTrue);
-      final patches = CodingFenceParser.parse(cut.kept).patches;
-      expect(patches.single.relativePath, 'lib/a.dart');
+      expect(
+        CodingFenceParser.parse(cut.kept).patches.single.relativePath,
+        'lib/a.dart',
+      );
     });
 
     test('繰り返しの手前に何も無ければ採用できない', () {

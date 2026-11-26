@@ -24,13 +24,15 @@ abstract final class CodingFenceParser {
   /// Patch 直前の「挿入行: 42」（半角／全角コロン）。
   static final _insertLineHint = RegExp(r'挿入行\s*[:：]\s*(\d+)');
 
-  /// Patch 直前の「置換範囲: 10-18」（ハイフン・波ダッシュ）。
+  /// 旧形式の任意ヒント「置換範囲: 10-18」（ハイフン・波ダッシュ）。新規提案では出させない。
   static final _replaceRangeHint = RegExp(
     r'置換範囲\s*[:：]\s*(\d+)\s*[-–—~〜]\s*(\d+)',
   );
 
   /// 開いたままの tool フェンスの先頭行。
   static final _toolFenceOpen = RegExp(r'```tool[ \t]*\r?\n');
+
+  static const _proposePatchNames = {'propose_patch', 'apply_patch'};
 
   /// 閉じている tool フェンス。出現順。`group(1)` が中身。
   static Iterable<RegExpMatch> closedToolFences(String text) =>
@@ -71,67 +73,100 @@ abstract final class CodingFenceParser {
     return (start: from + open.start, call: call);
   }
 
+  /// 末尾の未閉じ Begin Patch。Update／Add 見出しと -/+ があればカード化できる。
+  ///
+  /// 小さいモデルは End Patch を書く前に生成を終えることが多い。閉じた塊のあとに
+  /// さらに Begin だけ残っているときも救済する。
+  static ({int start, String body})? trailingOpenPatch(String text) {
+    final begins = '*** Begin Patch'.allMatches(text).toList();
+    if (begins.isEmpty) return null;
+    final last = begins.last;
+    final after = text.substring(last.end);
+    if (after.contains('*** End Patch')) return null;
+    var body = after;
+    if (body.startsWith('\r\n')) {
+      body = body.substring(2);
+    } else if (body.startsWith('\n')) {
+      body = body.substring(1);
+    }
+    if (!_isSalvageablePatchBody(body)) return null;
+    return (start: last.start, body: body);
+  }
+
+  /// 末尾未閉じがカード化できるか（書き直し不要かの判定用）。
+  static bool canSalvageTrailingOpenPatch(String text) =>
+      trailingOpenPatch(text) != null;
+
+  static bool _isSalvageablePatchBody(String body) {
+    if (body.trim().isEmpty) return false;
+    if (_fileHeader.firstMatch(body) == null) return false;
+    // 少なくとも1行の削除または追加があること（見出しだけは救済しない）
+    for (final line in body.split('\n')) {
+      if (line.startsWith('+') || line.startsWith('-')) return true;
+    }
+    return false;
+  }
+
   static CodingFenceParseResult parse(String assistantText) {
-    final tools = <CodingToolCall>[];
+    final rawTools = <CodingToolCall>[];
     for (final m in _toolFence.allMatches(assistantText)) {
       final body = m.group(1)?.trim() ?? '';
       if (body.isEmpty) continue;
       final call = CodingToolCall.tryParseJson(body);
-      if (call != null) tools.add(call);
+      if (call != null) rawTools.add(call);
     }
-    final trailing = trailingOpenToolCall(assistantText);
-    if (trailing != null) tools.add(trailing.call);
+    final trailingTool = trailingOpenToolCall(assistantText);
+    if (trailingTool != null) rawTools.add(trailingTool.call);
 
     final found = <CodingProposedPatch>[];
-    for (final m in _patchBlock.allMatches(assistantText)) {
-      final body = m.group(1) ?? '';
-      final fileMatch = _fileHeader.firstMatch(body);
-      if (fileMatch == null) continue;
-      final kind = (fileMatch.group(1) ?? '').toLowerCase();
-      final isAdd = kind == 'add';
-      var path = fileMatch.group(2)?.trim() ?? '';
-      path = _normalizePatchPath(path);
-      if (path.isEmpty) continue;
-      final afterHeader = body.substring(fileMatch.end);
-      final snippet = CodingPatchApplier.extractSnippets(afterHeader);
-      final suggestedInsert = isAdd
-          ? null
-          : suggestedInsertLineBefore(assistantText, m.start);
-      final suggestedReplace = isAdd
-          ? null
-          : suggestedReplaceRangeBefore(assistantText, m.start);
-      found.add(
-        CodingProposedPatch(
-          id: 'p_${found.length}_${path.hashCode.abs()}',
-          relativePath: path,
-          rawDiff: body,
-          oldSnippet: snippet.oldSnippet,
-          newSnippet: snippet.newSnippet,
-          isAddFile: isAdd,
-          suggestedInsertLine: suggestedInsert,
-          suggestedReplaceStart: suggestedReplace?.start,
-          suggestedReplaceEnd: suggestedReplace?.end,
-        ),
-      );
+    final proposePatchTools = <CodingToolCall>[];
+    final executableTools = <CodingToolCall>[];
+    for (final call in rawTools) {
+      if (_proposePatchNames.contains(call.name)) {
+        proposePatchTools.add(call);
+        found.addAll(
+          patchesFromProposePatchArgs(call.args, idOffset: found.length),
+        );
+      } else {
+        executableTools.add(call);
+      }
     }
+
+    found.addAll(
+      patchesFromFreeformText(
+        assistantText,
+        idOffset: found.length,
+        includeTrailingOpen: true,
+      ),
+    );
     // 同一応答内の重複（モデルが同じ Add File を2回書く）を1枚に畳む。
     final patches = mergePatches(const [], found);
 
-    final displaySource = trailing == null
-        ? assistantText
-        : assistantText.substring(0, trailing.start);
-    final display = displaySource
+    var displaySource = assistantText;
+    if (trailingTool != null) {
+      displaySource = displaySource.substring(0, trailingTool.start);
+    }
+    final trailingPatch = trailingOpenPatch(assistantText);
+    if (trailingPatch != null) {
+      displaySource = displaySource.substring(0, trailingPatch.start);
+    }
+    var display = displaySource
         .replaceAll(_toolFence, '')
         .replaceAll(_patchBlock, '')
         .trim();
 
     // パッチ／tool のみの応答では全文をチャットに戻さない（差分カード側で見せる）
     // tool 呼び出し要約は次ターンの API 履歴でも「何をしたか」が分かるように残す
-    final toolSummary = tools.isEmpty ? null : _formatToolCallsSummary(tools);
+    final summaryTools = [
+      ...executableTools,
+      ...proposePatchTools,
+    ];
+    final toolSummary =
+        summaryTools.isEmpty ? null : _formatToolCallsSummary(summaryTools);
     final String baseDisplay;
     if (display.isNotEmpty) {
       baseDisplay = display;
-    } else if (patches.isNotEmpty && tools.isEmpty) {
+    } else if (patches.isNotEmpty && executableTools.isEmpty) {
       final onlyAdd = patches.every((p) => p.isAddFile);
       final onlyUpdate = patches.every((p) => !p.isAddFile);
       if (onlyAdd) {
@@ -141,9 +176,9 @@ abstract final class CodingFenceParser {
       } else {
         baseDisplay = '変更案とファイル作成案を提案しました（下のカードから操作できます）';
       }
-    } else if (tools.isNotEmpty && patches.isEmpty) {
+    } else if (executableTools.isNotEmpty && patches.isEmpty) {
       baseDisplay = 'ツールを実行します…';
-    } else if (patches.isNotEmpty && tools.isNotEmpty) {
+    } else if (patches.isNotEmpty && executableTools.isNotEmpty) {
       baseDisplay = 'ツール実行と変更案を準備しました';
     } else {
       baseDisplay = assistantText.trim();
@@ -153,15 +188,102 @@ abstract final class CodingFenceParser {
         : '$baseDisplay\n（実行: $toolSummary）';
 
     return CodingFenceParseResult(
-      toolCalls: tools,
+      // propose_patch はカード化済みなので調査ループに回さない
+      toolCalls: executableTools,
       patches: patches,
       displayText: displayText,
+    );
+  }
+
+  /// 自由文中の閉じ Patch と、任意で末尾未閉じをカード候補にする。
+  static List<CodingProposedPatch> patchesFromFreeformText(
+    String text, {
+    int idOffset = 0,
+    bool includeTrailingOpen = true,
+  }) {
+    final found = <CodingProposedPatch>[];
+    for (final m in _patchBlock.allMatches(text)) {
+      final patch = _patchFromBody(
+        body: m.group(1) ?? '',
+        hintText: text,
+        hintStart: m.start,
+        idIndex: idOffset + found.length,
+      );
+      if (patch != null) found.add(patch);
+    }
+    if (includeTrailingOpen) {
+      final open = trailingOpenPatch(text);
+      if (open != null) {
+        final patch = _patchFromBody(
+          body: open.body,
+          hintText: text,
+          hintStart: open.start,
+          idIndex: idOffset + found.length,
+        );
+        if (patch != null) found.add(patch);
+      }
+    }
+    return found;
+  }
+
+  /// `propose_patch` / `apply_patch` の args からカードを作る。
+  static List<CodingProposedPatch> patchesFromProposePatchArgs(
+    Map<String, dynamic> args, {
+    int idOffset = 0,
+  }) {
+    final input = '${args['input'] ?? args['patch'] ?? args['diff'] ?? ''}'
+        .trim();
+    if (input.isEmpty) return const [];
+    final wrapped = input.contains('*** Begin Patch')
+        ? input
+        : '*** Begin Patch\n$input\n*** End Patch';
+    return patchesFromFreeformText(
+      wrapped,
+      idOffset: idOffset,
+      includeTrailingOpen: true,
+    );
+  }
+
+  static CodingProposedPatch? _patchFromBody({
+    required String body,
+    required String hintText,
+    required int hintStart,
+    required int idIndex,
+  }) {
+    final fileMatch = _fileHeader.firstMatch(body);
+    if (fileMatch == null) return null;
+    final kind = (fileMatch.group(1) ?? '').toLowerCase();
+    final isAdd = kind == 'add';
+    var path = fileMatch.group(2)?.trim() ?? '';
+    path = _normalizePatchPath(path);
+    if (path.isEmpty) return null;
+    final afterHeader = body.substring(fileMatch.end);
+    final snippet = CodingPatchApplier.extractSnippets(afterHeader);
+    final suggestedInsert = isAdd
+        ? null
+        : suggestedInsertLineBefore(hintText, hintStart);
+    final suggestedReplace = isAdd
+        ? null
+        : suggestedReplaceRangeBefore(hintText, hintStart);
+    return CodingProposedPatch(
+      id: 'p_${idIndex}_${path.hashCode.abs()}',
+      relativePath: path,
+      rawDiff: body,
+      oldSnippet: snippet.oldSnippet,
+      newSnippet: snippet.newSnippet,
+      isAddFile: isAdd,
+      suggestedInsertLine: suggestedInsert,
+      suggestedReplaceStart: suggestedReplace?.start,
+      suggestedReplaceEnd: suggestedReplace?.end,
     );
   }
 
   static String _formatToolCallsSummary(List<CodingToolCall> tools) {
     return tools
         .map((c) {
+          if (_proposePatchNames.contains(c.name)) {
+            return c.name;
+          }
           final path = '${c.args['path'] ?? ''}'.trim();
           final pattern = '${c.args['pattern'] ?? ''}'.trim();
           final query = '${c.args['query'] ?? c.args['symbol'] ?? ''}'.trim();
@@ -190,7 +312,7 @@ abstract final class CodingFenceParser {
   ///
   /// 本文が同じ提案は捨てる。Add File は同一相対パスにつき pending を1枚にし、
   /// 後から来た案で置き換える（ツール調査の前後で同じ作成カードが2枚出るのを防ぐ）。
-  /// 別パス、および同一ファイルへの関数単位 Update は残す。
+  /// 別パス、および同一ファイルへの別 Update は残す。
   static List<CodingProposedPatch> mergePatches(
     List<CodingProposedPatch> existing,
     List<CodingProposedPatch> incoming,
@@ -252,7 +374,7 @@ abstract final class CodingFenceParser {
     return n;
   }
 
-  /// [patchStart] 直前のテキストから置換範囲（1-based、両端含む）を取る。
+  /// [patchStart] 直前の旧形式置換範囲（1-based、両端含む）。無ければ null。
   static ({int start, int end})? suggestedReplaceRangeBefore(
     String fullText,
     int patchStart,

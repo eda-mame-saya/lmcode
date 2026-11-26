@@ -80,9 +80,37 @@ String? codingAssistPatchChangedItemsPreview(CodingProposedPatch patch) {
 CodingPatchDiffPreview? codingAssistPatchDiffPreview(
   CodingProposedPatch patch,
 ) {
+  // staged は適用前後の本文差を正とする（hunk の `-` 省略でも削除行を出す）。
+  final before = patch.stagedBeforeContent;
+  final after = patch.stagedAfterContent;
+  if (patch.isStaged && before != null && after != null) {
+    final preview = CodingInlineDiff.changePreview(
+      CodingInlineDiff.linesFromBeforeAfter(
+        beforeContent: before,
+        afterContent: after,
+      ),
+    );
+    if (!preview.isEmpty) {
+      return CodingPatchDiffPreview(
+        deletedLines: preview.deletedLines,
+        insertedLines: preview.insertedLines,
+      );
+    }
+  }
   if (patch.rawDiff.trim().isNotEmpty) {
     final fromHunk = CodingPatchApplier.firstHunkDiffPreview(patch.rawDiff);
-    if (fromHunk != null && !fromHunk.isEmpty) return fromHunk;
+    if (fromHunk != null && !fromHunk.isEmpty) {
+      // hunk に削除が無くても oldSnippet があれば削除側として出す。
+      if (fromHunk.deletedLines.isEmpty &&
+          !patch.isAddFile &&
+          (patch.oldSnippet?.trim().isNotEmpty ?? false)) {
+        return CodingPatchDiffPreview(
+          deletedLines: patch.oldSnippet!.replaceAll('\r\n', '\n').split('\n'),
+          insertedLines: fromHunk.insertedLines,
+        );
+      }
+      return fromHunk;
+    }
   }
   if (patch.isAddFile) {
     final add =
@@ -97,8 +125,11 @@ CodingPatchDiffPreview? codingAssistPatchDiffPreview(
   }
   final body = codingAssistPatchReplacementBody(patch);
   if (body != null && body.isNotEmpty) {
+    final old = patch.oldSnippet?.replaceAll('\r\n', '\n');
     return CodingPatchDiffPreview(
-      deletedLines: const [],
+      deletedLines: (old != null && old.trim().isNotEmpty)
+          ? old.split('\n')
+          : const [],
       insertedLines: body.split('\n'),
     );
   }
@@ -111,13 +142,13 @@ class _PatchCardListFold extends StatefulWidget {
     required this.threadId,
     required this.patches,
     required this.onReplaceSelection,
-    required this.onInsertAtCursor,
+    required this.onInsertAtSuggestedLine,
   });
 
   final String? threadId;
   final List<CodingProposedPatch> patches;
   final Future<void> Function(CodingProposedPatch patch) onReplaceSelection;
-  final Future<void> Function(CodingProposedPatch patch) onInsertAtCursor;
+  final Future<void> Function(CodingProposedPatch patch) onInsertAtSuggestedLine;
 
   @override
   State<_PatchCardListFold> createState() => _PatchCardListFoldState();
@@ -160,10 +191,14 @@ class _PatchCardListFoldState extends State<_PatchCardListFold> {
     final scheme = Theme.of(context).colorScheme;
     final colors = AppColors.of(context);
     final total = widget.patches.length;
-    final pending = widget.patches
-        .where((p) => p.status == CodingPatchStatus.pending)
+    final openCount = widget.patches
+        .where(
+          (p) =>
+              p.status == CodingPatchStatus.pending ||
+              p.status == CodingPatchStatus.staged,
+        )
         .length;
-    final badge = '未適用 $pending／全 $total';
+    final badge = '要確認 $openCount／全 $total';
     final maxListHeight = MediaQuery.sizeOf(context).height * 0.35;
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
@@ -211,7 +246,7 @@ class _PatchCardListFoldState extends State<_PatchCardListFold> {
                         ),
                       ),
                     ),
-                    if (pending > 0)
+                    if (openCount > 0)
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 6,
@@ -222,7 +257,7 @@ class _PatchCardListFoldState extends State<_PatchCardListFold> {
                           borderRadius: BorderRadius.circular(10),
                         ),
                         child: Text(
-                          '$pending',
+                          '$openCount',
                           style: TextStyle(
                             fontSize: 10,
                             fontWeight: FontWeight.w700,
@@ -247,7 +282,8 @@ class _PatchCardListFoldState extends State<_PatchCardListFold> {
                     return _PatchCard(
                       patch: patch,
                       onReplaceSelection: widget.onReplaceSelection,
-                      onInsertAtCursor: widget.onInsertAtCursor,
+                      onInsertAtSuggestedLine:
+                          widget.onInsertAtSuggestedLine,
                     );
                   },
                 ),
@@ -264,32 +300,40 @@ class _PatchCard extends StatelessWidget {
   const _PatchCard({
     required this.patch,
     required this.onReplaceSelection,
-    required this.onInsertAtCursor,
+    required this.onInsertAtSuggestedLine,
   });
   final CodingProposedPatch patch;
   final Future<void> Function(CodingProposedPatch patch) onReplaceSelection;
-  final Future<void> Function(CodingProposedPatch patch) onInsertAtCursor;
+  final Future<void> Function(CodingProposedPatch patch)
+  onInsertAtSuggestedLine;
 
   @override
   Widget build(BuildContext context) {
     final isCreate = patch.isAddFile;
     final isInsert = !isCreate && codingAssistIsNewFunctionInsertPatch(patch);
     final isApplied = patch.status == CodingPatchStatus.applied;
+    final isStaged = patch.isStaged;
     final insertLine = patch.suggestedInsertLine;
+    final hasLine = insertLine != null && insertLine > 0;
+    final hasContext = isInsert && CodingPatchApplier.hasLocatingContext(patch);
+    final hasLocation = !isInsert || CodingPatchApplier.hasInsertLocation(patch);
     final title = isCreate
         ? 'ファイル作成案'
         : isInsert
-        ? '新規関数案（挿入）'
-        : '修正ソース案（関数単位）';
+        ? '新規挿入案'
+        : '修正ソース案';
     final diffCaption = isCreate
         ? '追加プレビュー'
         : isInsert
-        ? (insertLine != null
+        ? (hasContext
+              ? '追加プレビュー（前後文脈で位置指定）'
+              : hasLine
               ? '追加プレビュー（$insertLine 行目へ挿入）'
-              : '追加プレビュー（カーソル位置へ挿入）')
-        : '差分プレビュー（関数単位）';
+              : '追加プレビュー（位置未指定）')
+        : '差分プレビュー';
     final diff = codingAssistPatchDiffPreview(patch);
     final source = codingAssistPatchReplacementBody(patch);
+    final scheme = Theme.of(context).colorScheme;
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       child: Padding(
@@ -307,11 +351,18 @@ class _PatchCard extends StatelessWidget {
                       style: Theme.of(context).textTheme.labelMedium,
                     ),
                   ),
-                  if (isApplied)
+                  if (isStaged)
+                    Text(
+                      'エディタで確認中',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.tertiary,
+                      ),
+                    )
+                  else if (isApplied)
                     Text(
                       '適用済み',
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: Theme.of(context).colorScheme.primary,
+                        color: scheme.primary,
                       ),
                     ),
                 ],
@@ -321,20 +372,35 @@ class _PatchCard extends StatelessWidget {
               isCreate ? '作成先: ${patch.relativePath}' : patch.relativePath,
               style: const TextStyle(fontWeight: FontWeight.w600),
             ),
-            if (isInsert) ...[
+            if (isStaged) ...[
               const SizedBox(height: 2),
               Text(
-                insertLine != null
-                    ? '挿入行: $insertLine（この行の先頭に挿入）'
-                    : '挿入行: 未指定（カーソル位置へ挿入）',
+                patch.stagedHighlightStart != null &&
+                        patch.stagedHighlightEnd != null
+                    ? 'エディタに仮適用済み（${patch.stagedHighlightStart}-${patch.stagedHighlightEnd} 行）。Keep で確定、Undo で戻す'
+                    : 'エディタに仮適用済み。Keep で確定、Undo で戻す',
                 style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ] else if (isInsert) ...[
+              const SizedBox(height: 2),
+              Text(
+                hasContext
+                    ? (hasLine
+                          ? '位置: 前後文脈で特定（参考: 挿入行 $insertLine）'
+                          : '位置: 前後文脈で特定（クラス／関数の直前など）')
+                    : hasLine
+                    ? '挿入行: $insertLine（この行の先頭に挿入）'
+                    : '位置未指定: 前後文脈または挿入行が無いため適用できません',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: hasLocation ? null : scheme.error,
+                ),
               ),
             ] else if (patch.suggestedReplaceStart != null &&
                 patch.suggestedReplaceEnd != null) ...[
               const SizedBox(height: 2),
               Text(
-                '置換範囲: ${patch.suggestedReplaceStart}-${patch.suggestedReplaceEnd} 行'
-                '（自動実行でこの範囲を置換）',
+                '置換範囲ヒント: ${patch.suggestedReplaceStart}-${patch.suggestedReplaceEnd} 行'
+                '（本文一致失敗時のみ使用。新規提案では不要）',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ],
@@ -359,14 +425,27 @@ class _PatchCard extends StatelessWidget {
                 padding: const EdgeInsets.only(bottom: 4),
                 child: Text(
                   patch.errorMessage!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                  style: TextStyle(color: scheme.error),
                 ),
               ),
             Wrap(
               spacing: 8,
               runSpacing: 4,
               children: [
-                if (isApplied) ...[
+                if (isStaged) ...[
+                  FilledButton(
+                    onPressed: () => context.read<CodingAssistBloc>().add(
+                      CodingAssistKeepStagedPatchRequested(patch.id),
+                    ),
+                    child: const Text('Keep'),
+                  ),
+                  OutlinedButton(
+                    onPressed: () => context.read<CodingAssistBloc>().add(
+                      CodingAssistUndoStagedPatchRequested(patch.id),
+                    ),
+                    child: const Text('Undo'),
+                  ),
+                ] else if (isApplied) ...[
                   OutlinedButton(
                     onPressed: () => context.read<CodingAssistBloc>().add(
                       CodingAssistRejectPatchRequested(patch.id),
@@ -407,18 +486,33 @@ class _PatchCard extends StatelessWidget {
                     child: const Text('却下'),
                   ),
                 ] else ...[
-                  FilledButton(
-                    onPressed: () => isInsert
-                        ? onInsertAtCursor(patch)
-                        : onReplaceSelection(patch),
-                    child: Text(
-                      isInsert
-                          ? (insertLine != null
-                                ? '$insertLine 行目に挿入'
-                                : 'カーソル位置に挿入')
-                          : '選択範囲を置換',
+                  if (isInsert) ...[
+                    if (hasContext)
+                      FilledButton(
+                        onPressed: () => context.read<CodingAssistBloc>().add(
+                          CodingAssistApplyPatchRequested(patch.id),
+                        ),
+                        child: const Text('エディタに適用'),
+                      )
+                    else if (hasLine)
+                      FilledButton(
+                        onPressed: () => onInsertAtSuggestedLine(patch),
+                        child: Text('$insertLine 行目に挿入'),
+                      ),
+                    if (!hasLocation)
+                      FilledButton(
+                        onPressed: () => context.read<CodingAssistBloc>().add(
+                          CodingAssistReproposePatchRequested(patch.id),
+                        ),
+                        child: const Text('位置付きで再提案'),
+                      ),
+                  ] else
+                    FilledButton(
+                      onPressed: () => context.read<CodingAssistBloc>().add(
+                        CodingAssistApplyPatchRequested(patch.id),
+                      ),
+                      child: const Text('エディタに適用'),
                     ),
-                  ),
                   OutlinedButton(
                     onPressed: () => context.read<CodingAssistBloc>().add(
                       CodingAssistRejectPatchRequested(patch.id),
@@ -427,17 +521,16 @@ class _PatchCard extends StatelessWidget {
                   ),
                   if (!isInsert)
                     TextButton(
+                      onPressed: () => onReplaceSelection(patch),
+                      child: const Text('選択範囲を置換'),
+                    ),
+                  if (!isInsert || hasLocation)
+                    TextButton(
                       onPressed: () => context.read<CodingAssistBloc>().add(
-                        CodingAssistApplyPatchRequested(patch.id),
+                        CodingAssistReproposePatchRequested(patch.id),
                       ),
-                      child: const Text('自動適用'),
+                      child: const Text('現状で再提案'),
                     ),
-                  TextButton(
-                    onPressed: () => context.read<CodingAssistBloc>().add(
-                      CodingAssistReproposePatchRequested(patch.id),
-                    ),
-                    child: const Text('現状で再提案'),
-                  ),
                 ],
                 if (source != null && source.isNotEmpty)
                   TextButton(

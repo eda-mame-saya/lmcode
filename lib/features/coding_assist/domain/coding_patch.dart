@@ -13,7 +13,7 @@ final class CodingPatchDiffPreview {
   bool get isInsertOnly => deletedLines.isEmpty && insertedLines.isNotEmpty;
 }
 
-/// 提案中のパッチ（Apply 前）。
+/// 提案中のパッチ（Apply 前／エディタ仮適用のレビュー中を含む）。
 final class CodingProposedPatch {
   const CodingProposedPatch({
     required this.id,
@@ -27,6 +27,10 @@ final class CodingProposedPatch {
     this.suggestedInsertLine,
     this.suggestedReplaceStart,
     this.suggestedReplaceEnd,
+    this.stagedBeforeContent,
+    this.stagedAfterContent,
+    this.stagedHighlightStart,
+    this.stagedHighlightEnd,
   });
 
   final String id;
@@ -43,11 +47,26 @@ final class CodingProposedPatch {
   /// 新規挿入（+ のみ）の推奨挿入行（1-based）。その行の先頭に挿入する。
   final int? suggestedInsertLine;
 
-  /// 既存修正の置換範囲（1-based、両端含む）。自動実行がこの行を + 側で置き換える。
+  /// 任意の旧ヒント。自動実行の本文一致が失敗したときの最終フォールバック用（1-based、両端含む）。
+  /// 新規提案では出させない。旧応答互換のため残す。
   final int? suggestedReplaceStart;
 
   /// [suggestedReplaceStart] の終了行（1-based、両端含む）。
   final int? suggestedReplaceEnd;
+
+  /// [CodingPatchStatus.staged] のとき、Undo 用の適用前本文。
+  final String? stagedBeforeContent;
+
+  /// [CodingPatchStatus.staged] のとき、Keep 用の適用後本文（インライン差分の新側）。
+  final String? stagedAfterContent;
+
+  /// 仮適用後本文での変更開始行（1-based、両端含む）。エディタ選択用。
+  final int? stagedHighlightStart;
+
+  /// [stagedHighlightStart] の終了行（1-based、両端含む）。
+  final int? stagedHighlightEnd;
+
+  bool get isStaged => status == CodingPatchStatus.staged;
 
   CodingProposedPatch copyWith({
     String? relativePath,
@@ -60,6 +79,11 @@ final class CodingProposedPatch {
     int? suggestedReplaceStart,
     int? suggestedReplaceEnd,
     bool clearSuggestedReplaceRange = false,
+    String? stagedBeforeContent,
+    String? stagedAfterContent,
+    int? stagedHighlightStart,
+    int? stagedHighlightEnd,
+    bool clearStaged = false,
   }) {
     return CodingProposedPatch(
       id: id,
@@ -79,6 +103,18 @@ final class CodingProposedPatch {
       suggestedReplaceEnd: clearSuggestedReplaceRange
           ? null
           : (suggestedReplaceEnd ?? this.suggestedReplaceEnd),
+      stagedBeforeContent: clearStaged
+          ? null
+          : (stagedBeforeContent ?? this.stagedBeforeContent),
+      stagedAfterContent: clearStaged
+          ? null
+          : (stagedAfterContent ?? this.stagedAfterContent),
+      stagedHighlightStart: clearStaged
+          ? null
+          : (stagedHighlightStart ?? this.stagedHighlightStart),
+      stagedHighlightEnd: clearStaged
+          ? null
+          : (stagedHighlightEnd ?? this.stagedHighlightEnd),
     );
   }
 
@@ -94,6 +130,11 @@ final class CodingProposedPatch {
     if (suggestedReplaceStart != null)
       'suggestedReplaceStart': suggestedReplaceStart,
     if (suggestedReplaceEnd != null) 'suggestedReplaceEnd': suggestedReplaceEnd,
+    if (stagedBeforeContent != null) 'stagedBeforeContent': stagedBeforeContent,
+    if (stagedAfterContent != null) 'stagedAfterContent': stagedAfterContent,
+    if (stagedHighlightStart != null)
+      'stagedHighlightStart': stagedHighlightStart,
+    if (stagedHighlightEnd != null) 'stagedHighlightEnd': stagedHighlightEnd,
     if (errorMessage != null) 'errorMessage': errorMessage,
   };
 
@@ -119,6 +160,14 @@ final class CodingProposedPatch {
         replaceStart != null &&
         replaceEnd != null &&
         replaceEnd >= replaceStart;
+    final highlightStart = positiveInt(json['stagedHighlightStart']);
+    final highlightEnd = positiveInt(json['stagedHighlightEnd']);
+    final highlightOk =
+        highlightStart != null &&
+        highlightEnd != null &&
+        highlightEnd >= highlightStart;
+    final before = json['stagedBeforeContent'];
+    final after = json['stagedAfterContent'];
     return CodingProposedPatch(
       id: '${json['id'] ?? ''}',
       relativePath: '${json['path'] ?? json['relativePath'] ?? ''}',
@@ -133,11 +182,16 @@ final class CodingProposedPatch {
           : null,
       suggestedReplaceStart: rangeOk ? replaceStart : null,
       suggestedReplaceEnd: rangeOk ? replaceEnd : null,
+      stagedBeforeContent: before is String ? before : null,
+      stagedAfterContent: after is String ? after : null,
+      stagedHighlightStart: highlightOk ? highlightStart : null,
+      stagedHighlightEnd: highlightOk ? highlightEnd : null,
     );
   }
 }
 
-enum CodingPatchStatus { pending, applied, rejected }
+/// pending → カード待ち／staged → エディタ仮適用レビュー／applied → Keep 済み／rejected → 却下。
+enum CodingPatchStatus { pending, staged, applied, rejected }
 
 /// ファイル作成案の作成先に、空でないファイルが既にある。
 const codingAddFileExistsMessage =
@@ -193,6 +247,58 @@ final class _PatchHunk {
 
 /// Begin/End Patch 内の -/+ 行から置換を行う。
 abstract final class CodingPatchApplier {
+  /// 適用前後本文から、仮適用後側の変更行範囲（1-based・両端含む）を求める。
+  /// 純削除で新側に行が無いときは、削除位置の直前行（無ければ 1）を返す。
+  static ({int start, int end})? highlightRangeAfterApply({
+    required String beforeContent,
+    required String afterContent,
+  }) {
+    final before = _splitKeepStructure(beforeContent.replaceAll('\r\n', '\n'));
+    final after = _splitKeepStructure(afterContent.replaceAll('\r\n', '\n'));
+    // 末尾の空要素は「末尾改行」由来なので、比較用に揃える
+    List<String> trimTrailingEmpty(List<String> lines) {
+      if (lines.isEmpty) return lines;
+      if (lines.length == 1 && lines.first.isEmpty) return lines;
+      var end = lines.length;
+      while (end > 1 && lines[end - 1].isEmpty) {
+        end--;
+      }
+      return end == lines.length ? lines : lines.sublist(0, end);
+    }
+
+    final a = trimTrailingEmpty(before);
+    final b = trimTrailingEmpty(after);
+    if (a.length == b.length) {
+      var same = true;
+      for (var i = 0; i < a.length; i++) {
+        if (a[i] != b[i]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return null;
+    }
+
+    var start = 0;
+    final minLen = a.length < b.length ? a.length : b.length;
+    while (start < minLen && a[start] == b[start]) {
+      start++;
+    }
+    var endA = a.length - 1;
+    var endB = b.length - 1;
+    while (endA >= start && endB >= start && a[endA] == b[endB]) {
+      endA--;
+      endB--;
+    }
+    if (endB < start) {
+      // 純削除: 削除位置に残った行（無ければ末尾）をハイライト
+      if (b.isEmpty) return (start: 1, end: 1);
+      final line = start < b.length ? start + 1 : b.length;
+      return (start: line, end: line);
+    }
+    return (start: start + 1, end: endB + 1);
+  }
+
   /// 表示・互換用。複数 hunk は連結されるため Apply は [apply] 側で rawDiff を優先する。
   static ({String? oldSnippet, String? newSnippet}) extractSnippets(
     String patchBody,
@@ -309,8 +415,8 @@ abstract final class CodingPatchApplier {
     return const CodingPatchApplyResult.failed();
   }
 
-  /// 自動実行用。Agent が示した行範囲を、選択範囲置換と同じ + 側で置き換える。
-  /// 範囲がファイル外、挿入専用、置換本文が空のときは null。
+  /// 自動実行の最終フォールバック。旧応答の `置換範囲` があるときだけ + 側で行置換する。
+  /// 通常は hunk の本文一致（[applyDetailed]）を使う。範囲がファイル外、挿入専用、置換本文が空のときは null。
   static String? applyReplaceRange({
     required String baseContent,
     required CodingProposedPatch patch,
@@ -408,6 +514,31 @@ abstract final class CodingPatchApplier {
     return oldRaw.trim().isEmpty && newS != null;
   }
 
+  /// 新規挿入の位置を本文一致で特定できるか（前後の文脈行がある）。
+  /// `+` だけの裸提案は false。カーソル位置フォールバックは使わない。
+  static bool hasLocatingContext(CodingProposedPatch patch) {
+    if (patch.isAddFile) return false;
+    if (patch.rawDiff.trim().isNotEmpty) {
+      final hunks = _parseHunks(patch.rawDiff);
+      if (hunks.isNotEmpty) {
+        return hunks.any(
+          (h) => h.oldLines.any((line) => line.trim().isNotEmpty),
+        );
+      }
+    }
+    final oldRaw = patch.oldSnippet?.replaceAll('\r\n', '\n');
+    return oldRaw != null && oldRaw.trim().isNotEmpty;
+  }
+
+  /// 新規挿入を適用できる位置情報があるか（文脈または `挿入行`）。
+  static bool hasInsertLocation(CodingProposedPatch patch) {
+    if (patch.isAddFile) return true;
+    if (!isInsertOnlyPatch(patch)) return true;
+    final line = patch.suggestedInsertLine;
+    if (line != null && line > 0) return true;
+    return hasLocatingContext(patch);
+  }
+
   /// 挿入行だけを連結（文脈行は捨てる）。Add 救済用。
   static String? insertOnlyContent(CodingProposedPatch patch) {
     if (patch.rawDiff.trim().isNotEmpty) {
@@ -499,7 +630,7 @@ abstract final class CodingPatchApplier {
     return _trimTrailingNl(lines.join('\n'));
   }
 
-  /// 先頭 hunk の -/+ プレビュー（関数単位の修正表示用）。
+  /// 先頭 hunk の -/+ プレビュー（カード差分表示用）。
   static String? firstHunkChangedLinesPreview(String patchBody) {
     final preview = firstHunkDiffPreview(patchBody);
     if (preview == null || preview.isEmpty) return null;

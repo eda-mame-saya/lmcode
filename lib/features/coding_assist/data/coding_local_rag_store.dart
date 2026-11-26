@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
-import '../../../drive/domain/drive_system_folders.dart';
+import '../../drive/domain/drive_system_folders.dart';
 import '../domain/coding_local_rag.dart';
 
 /// 上流メモの端末内保存（`LMCode/coding_assist/memos/`）。

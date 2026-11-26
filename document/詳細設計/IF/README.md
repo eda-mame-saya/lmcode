@@ -1,6 +1,6 @@
 # 詳細設計：IF
 
-最終更新: 2026-10-27
+最終更新: 2026-11-24
 
 アプリ（Flutter）と外部／サイドカーとの **契約** をここに置く。  
 上位: `../00_概要と読み方.md`、`document/基本設計/01_システム構成.md`。
@@ -14,6 +14,7 @@
 | [IF_LLM_llama_server.md](./IF_LLM_llama_server.md) | llama.cpp `llama-server` | **必須**（生成AI ON・Agent 時） |
 | [IF_Dart_analysis_server.md](./IF_Dart_analysis_server.md) | Dart Analysis Server（LSP） | **任意**（S16 Dart 入力中補完） |
 | [IF_SourceKit_LSP.md](./IF_SourceKit_LSP.md) | SourceKit-LSP ＋ Xcode 索引 BSP | **任意**（S16 Swift 補完・定義） |
+| [IF_Web_retrieve.md](./IF_Web_retrieve.md) | ユーザー指定 URL の取得（HTTPS） | **任意**（コーディング Web 調査。15。検索 API キー不要） |
 
 ---
 
@@ -46,7 +47,7 @@
 | 画面 | 関係 |
 |------|------|
 | S11 | LLM ベースURL・ポート・モデル・ctx・thinking・**Dart SDK パス** |
-| S16 | Agent（LLM stream）。Dart LS／SourceKit |
+| S16 | Agent（LLM stream）。Dart LS／SourceKit。URL 取得による Web 調査 |
 
 ---
 
@@ -54,4 +55,6 @@
 
 | 日付 | 内容 |
 |------|------|
+| 2026-11-24 | IF_Web_retrieve を URL 取得主契約に改訂（検索 API 当面なし） |
+| 2026-11-24 | IF_Web_retrieve（汎用検索／URL 取得）を追加 |
 | 2026-10-27 | lmcode 切り出し。LLM／Dart／SourceKit のみに整理 |

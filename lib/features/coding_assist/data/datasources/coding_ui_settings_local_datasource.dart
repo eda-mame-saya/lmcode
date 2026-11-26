@@ -28,6 +28,7 @@ class CodingUiSettingsLocalDataSource {
   static const _prefWebLibraryDocs = 'coding_ui_web_library_docs_enabled';
   static const _prefWebCommunitySearch =
       'coding_ui_web_community_search_enabled';
+  static const _prefWebUrlFetch = 'coding_ui_web_url_fetch_enabled';
   static const _prefOutboundErrorLogs = 'coding_ui_outbound_error_logs_enabled';
   static const _prefPatternCoding = 'coding_pattern_coding';
   static const _prefPatternWriting = 'coding_pattern_writing';
@@ -171,6 +172,15 @@ class CodingUiSettingsLocalDataSource {
 
   Future<void> saveWebCommunitySearchEnabled(bool enabled) async {
     await _preferences.setBool(_prefWebCommunitySearch, enabled);
+  }
+
+  /// ユーザー提示 URL のページ取得。既定 ON。
+  bool loadWebUrlFetchEnabled() {
+    return _preferences.getBool(_prefWebUrlFetch) ?? true;
+  }
+
+  Future<void> saveWebUrlFetchEnabled(bool enabled) async {
+    await _preferences.setBool(_prefWebUrlFetch, enabled);
   }
 
   /// 正規化後のエラー要約を外向き検索に載せてよいか。既定 OFF（R4）。

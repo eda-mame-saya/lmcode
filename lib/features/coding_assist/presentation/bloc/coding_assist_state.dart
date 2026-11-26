@@ -32,6 +32,7 @@ final class CodingAssistState extends Equatable {
     this.appliedPatternSystem,
     this.webLibraryDocsEnabled = true,
     this.webCommunitySearchEnabled = false,
+    this.webUrlFetchEnabled = true,
     this.outboundErrorLogsEnabled = false,
     this.autoSleepSettings = const CodingAutoSleepSettings(),
     this.autoSleepArmed = false,
@@ -106,6 +107,9 @@ final class CodingAssistState extends Equatable {
 
   /// 許可リスト型コミュニティ検索。既定 OFF。パターンが docs+community 等のときのみ実効。
   final bool webCommunitySearchEnabled;
+
+  /// ユーザー提示 URL のページ取得（`fetch_url`）。既定 ON。検索 API は使わない。
+  final bool webUrlFetchEnabled;
 
   /// 正規化後のエラー要約を外に出してよいか。既定 OFF（ローカルのみ）。
   final bool outboundErrorLogsEnabled;
@@ -300,6 +304,7 @@ final class CodingAssistState extends Equatable {
     CodingPatternSystem? appliedPatternSystem,
     bool? webLibraryDocsEnabled,
     bool? webCommunitySearchEnabled,
+    bool? webUrlFetchEnabled,
     bool? outboundErrorLogsEnabled,
     CodingAutoSleepSettings? autoSleepSettings,
     bool? autoSleepArmed,
@@ -381,6 +386,7 @@ final class CodingAssistState extends Equatable {
           webLibraryDocsEnabled ?? this.webLibraryDocsEnabled,
       webCommunitySearchEnabled:
           webCommunitySearchEnabled ?? this.webCommunitySearchEnabled,
+      webUrlFetchEnabled: webUrlFetchEnabled ?? this.webUrlFetchEnabled,
       outboundErrorLogsEnabled:
           outboundErrorLogsEnabled ?? this.outboundErrorLogsEnabled,
       autoSleepSettings: autoSleepSettings ?? this.autoSleepSettings,
@@ -478,6 +484,7 @@ final class CodingAssistState extends Equatable {
     appliedPatternSystem,
     webLibraryDocsEnabled,
     webCommunitySearchEnabled,
+    webUrlFetchEnabled,
     outboundErrorLogsEnabled,
     localLlm.codingThinkingEnabled,
     localLlm.codingAutoApplyPatches,
@@ -533,7 +540,11 @@ final class CodingAssistState extends Equatable {
     workspaceStatusMessage,
     errorMessage,
     pendingPatches.map(
-      (p) => '${p.id}:${p.status.name}:${p.errorMessage ?? ''}',
+      (p) =>
+          '${p.id}:${p.status.name}:${p.errorMessage ?? ''}:'
+          '${p.stagedHighlightStart ?? ''}-${p.stagedHighlightEnd ?? ''}:'
+          '${p.stagedBeforeContent?.length ?? 0}:'
+          '${p.stagedAfterContent?.length ?? 0}',
     ),
     attachedSelection?.relativePath,
     attachedSelection?.startLine,

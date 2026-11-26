@@ -333,12 +333,15 @@ int? _repeatedLinesOffset(String text) {
   return best;
 }
 
-/// 末尾に閉じていない Patch が残っていたら、その Begin の手前まで戻す。
+/// 末尾に閉じていない Patch が残っていたら、救済できないときだけ Begin の手前まで戻す。
+///
+/// Update／Add と -/+ がある未閉じはカード化できるので残す（End 忘れ救済と整合）。
 String _dropUnclosedPatchTail(String kept) {
   const begin = '*** Begin Patch';
   final begins = begin.allMatches(kept).length;
   final ends = '*** End Patch'.allMatches(kept).length;
   if (begins <= ends) return kept;
+  if (CodingFenceParser.canSalvageTrailingOpenPatch(kept)) return kept;
   final last = kept.lastIndexOf(begin);
   if (last < 0) return kept;
   return kept.substring(0, last).trimRight();

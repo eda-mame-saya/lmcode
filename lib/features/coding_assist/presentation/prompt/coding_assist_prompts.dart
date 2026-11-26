@@ -1,6 +1,7 @@
 import '../../domain/coding_custom_prompt_id.dart';
 import '../../domain/coding_custom_prompts.dart';
 import '../../domain/coding_prompt_action.dart';
+import '../../domain/coding_url_fetch.dart';
 import '../../domain/coding_workspace_kind.dart';
 import '../../domain/entities/coding_assist_entities.dart';
 
@@ -192,28 +193,29 @@ $investigate
 3. 原因を日本語で短く（2〜4行）書く
 4. 続けて修正 Patch を出す（形式は下記のみ。1文字でも崩すとカードが出ない）
 
-【A】既存関数の修正（- と + の両方。関数全体）:
-置換範囲: 10-12
+【A】既存の修正（文脈行＋-／+。行番号は使わない）:
 *** Begin Patch
 *** Update File: ${samples.updateFile}
 @@
--void foo() {
+ void caller() {
 -  doOld();
--}
-+void foo() {
 +  doNew();
-+}
+ }
 *** End Patch
 
-【B】新規関数の追加（+ のみ。- 行は出さない）:
-挿入行: 42
+【B】新規の挿入（**位置必須**。前後の文脈でクラス／関数を示す）:
 *** Begin Patch
 *** Update File: ${samples.updateFile}
 @@
+ void existing() {}
++
 +void bar() {
 +  doSomething();
 +}
 *** End Patch
+
+文脈が付けられないときだけ例外で `挿入行: N`（1-based）＋`+` のみ可。
+**文脈も挿入行も無い `+` だけの提案は禁止**（アプリにカーソル挿入は無い。使えない）。
 
 【C】新規ファイルが必要なときだけ:
 配置先: ${samples.addFile}
@@ -224,21 +226,23 @@ $investigate
 *** End Patch
 
 正解の条件（すべて満たす）:
-- 必ず *** Begin Patch と *** End Patch で囲む（Update File または Add File 行だけでは不可）
-- **1 Patch = 関数（メソッド）1つ**。複数直すときは Patch を分ける
-- 既存修正: - = 現状の関数全文、+ = 修正後の関数全文（変更行だけの断片禁止）。Patch 直前に `置換範囲: 開始-終了`（${omitReadFile ? '渡された本文' : 'read_file の本文'}を1行目として数えた、置き換える関数の行。両端含む）
-- 新規挿入: + のみ＋Patch 直前に `挿入行: N`（1-based）
+- 必ず *** Begin Patch と *** End Patch で囲む（End の閉じ忘れ禁止。Update File または Add File 行だけでは不可）
+- 既存修正: **消す行は必ず `-`**、追加は `+`。直前・直後の文脈行（先頭スペース、各2〜3行）。${omitReadFile ? '渡された本文' : 'read_file の本文'}と完全一致。`-` を文脈行にして省略しない
+- **`置換範囲:` は書かない**（行番号は誤りやすい。アプリは本文一致で適用する）
+- 新規挿入: **位置必須**。前後文脈（入れ先のクラス／直前メソッド等）＋`+`。文脈不可のときだけ `挿入行: N`
 - パスはワークスペース相対。*** Update File: または *** Add File: を省略しない
-- @@ は1 Patch に1回だけ。文脈行（先頭スペース）は不要
+- @@ は1 Patch に1回だけ。離れた箇所は Patch を分ける
 - Markdown のコードフェンス（```）でパッチを包まない
 
 禁止（1つでもしたらやり直し）:
 - 修正案を文章や通常のコードブロックだけで出す（カードにならない）
 - Begin/End Patch・Update File・Add File の省略や別形式（diff -u、unified diff のみ等）
-- 変更行だけの断片／クラス全体・ファイル全文の再掲
-- 複数関数を1 Patch にまとめる
-- 既存修正なのに `置換範囲: 開始-終了` が無い
+- *** End Patch を付けない
+- クラス全体・ファイル全文の再掲
+- `置換範囲:` を書く（行番号指定は禁止）
+- 既存修正なのに `-` を省略する（削除行が出なくなる）
 - 「修正しました」だけで Patch を出さない
+- 新規挿入で前後文脈も `挿入行:` も付けない（位置不明の `+` だけ）
 
 $unknown
 
@@ -499,40 +503,49 @@ String codingAssistExpectDocumentEditPrompt(
 既存の文書を、節または連続する範囲で直します。関数単位ではありません。
 ソース、テスト、設定ファイルは出さない。この送信のあと flutter analyze と flutter test は走らない。
 
-【A】既存範囲の修正（- と + の両方）:
-置換範囲: 10-18
+【A】既存範囲の修正（文脈行＋-／+。行番号は使わない）:
 *** Begin Patch
 *** Update File: document/notes/example.md
 @@
+ ## 前後の見出し
 -## 旧見出し
 -旧本文
 +## 新見出し
 +新本文
+ ## 次の見出し
 *** End Patch
 
-【B】新しい節の追加（+ のみ）:
-挿入行: 42
+【B】新しい節の追加（**位置必須**。前後の文脈で位置を示す）:
 *** Begin Patch
 *** Update File: document/notes/example.md
 @@
+ ## 直前の節
++
 +## 追加する節
 +本文
 *** End Patch
 
+文脈が付けられないときだけ例外で `挿入行: N`（1-based）＋`+` のみ可。
+**文脈も挿入行も無い `+` だけの提案は禁止**（アプリにカーソル挿入は無い）。
+
 正解の条件（すべて満たす）:
+- 必ず *** Begin Patch と *** End Patch で囲む（End の閉じ忘れ禁止）
 - 1 Patch = 直す範囲1つ。離れた節は Begin/End Patch を分ける
-- 既存修正: - = 現状のその範囲全文、+ = 修正後。Patch 直前に `置換範囲: 開始-終了`（read_file の本文を1行目として数えた行。両端含む）
-- 新しい節: + のみ。Patch 直前に `挿入行: N`（1-based。その行の先頭に挿入する）
+- 既存修正: **消す行は必ず `-`**、追加は `+`。前後の文脈行（先頭スペース）。read_file の本文と完全一致。`-` を文脈行にして省略しない
+- **`置換範囲:` は書かない**（アプリは本文一致で適用する）
+- 新しい節: **位置必須**。前後文脈＋`+`。文脈不可のときだけ `挿入行: N`
 - パスはワークスペース相対。Update File を使う
 - 文書の文言だけを変える。ソースの実装に書き換えない
 - Markdown のコードフェンスでパッチを包まない
 
 禁止（1つでもしたらやり直し）:
-- 前後が読めなくなる変更行だけの断片（直す節は範囲ごと載せる）
+- *** End Patch を付けない
 - ファイル全文の再掲
 - lib/、test/、*_test.dart、pubspec.yaml、回帰テスト
 - Add File（新規文書は「ドキュメント作成を期待」）
-- 既存修正なのに置換範囲が無い／新しい節なのに挿入行が無い
+- `置換範囲:` を書く（行番号指定は禁止）
+- 既存修正なのに `-` を省略する（削除行が出なくなる）
+- 新しい節で前後文脈も `挿入行:` も付けない
 ''';
   final rules = _customOr(
     CodingCustomPromptId.expectDocumentEdit,
@@ -558,7 +571,7 @@ bool codingTextSkipsFlutterVerify(String text) {
   return !sourceMarks.any(text.contains);
 }
 
-/// 「修正ソース提案を期待」ボタン用。関数単位の置換／新規挿入前提を明示する。
+/// 「修正ソース提案を期待」ボタン用。文脈 hunk の -/+（行番号なし）を明示する。
 String codingAssistExpectFixProposalPrompt(
   String draft, {
   CodingWorkspaceKind kind = CodingWorkspaceKind.flutter,
@@ -576,55 +589,50 @@ String codingAssistExpectFixProposalPrompt(
   final builtIn =
       '''
 【修正ソース提案の指示・最優先で厳守】
-既存関数の修正は関数全体を選択して置換、**新規関数の追加は提案した行へ挿入**します。
-1 Patch = 関数（メソッド）1つ。変更行だけの断片は禁止。
-単純挿入では「どこに入れるか」が分からないため、**挿入行番号は必須**。
+既存修正は **前後の文脈行＋`-`／`+`** で出す。アプリは本文一致で適用する。
+**行番号の `置換範囲:` は書かない**（誤りやすいため禁止）。
 
-【A】既存関数の修正（- と + の両方）:
-置換範囲: 10-12
+【A】既存の修正（文脈行＋-／+）:
 *** Begin Patch
 *** Update File: ${samples.updateFile}
 @@
--void foo() {
+ void caller() {
 -  doOld();
--}
-+void foo() {
 +  doNew();
-+}
+ }
 *** End Patch
 
-【B】新規関数の追加（+ のみ。- 行は出さない）:
-挿入行: 42
+【B】新規の挿入（**位置必須**。前後の文脈でクラス／関数を示す）:
 *** Begin Patch
 *** Update File: ${samples.updateFile}
 @@
+ void existing() {}
++
 +void bar() {
 +  doSomething();
 +}
 *** End Patch
 
-正解の条件（すべて満たす）:
-- **1つの Begin/End Patch に関数（メソッド）を1つだけ**入れる
-- 既存修正: - 行 = 現状の関数全文、+ 行 = 修正後の関数全文
-- **既存修正は Patch 直前に `置換範囲: 開始-終了` を必ず書く**（read_file の本文を上から1行目として数える。開始と終了は置き換える関数の行で、両端含む。自動実行はこの範囲を + 行で置換する）
-- 新規追加: **+ 行のみ**（新規関数全文）。Update File を使う（Add File は新規ファイル用）
-- **新規追加は Patch 直前に `挿入行: N` を必ず書く**（N は read_file で確認した 1 始まりの行番号。その行の先頭に挿入し、元の N 行以降は下へずれる）
-- 挿入行は「直前の関数の閉じ `}` の次」「クラス末尾の `}` の直前」など、既存構造に合う位置にする
-- 文脈行（先頭スペース）は不要。@@ は1 Patch に1回だけ
-- パスはワークスペース相対
-- トップレベル定数・フィールドのみも同様（修正は -/+、新規追加は + のみ＋挿入行）
+文脈が付けられないときだけ例外で `挿入行: N`（1-based）＋`+` のみ可。
+**文脈も挿入行も無い `+` だけの提案は禁止**（アプリにカーソル挿入は無い。使えない）。
 
-複数箇所がある場合:
-- **関数ごとに Begin/End Patch を分ける**（同じファイルでも関数が違えば Patch を分ける）
-- 各挿入 Patch ごとに `挿入行: N` を付ける
+正解の条件（すべて満たす）:
+- 必ず *** Begin Patch と *** End Patch で囲む（End の閉じ忘れ禁止）
+- 1 Patch = まとめて直す1箇所。離れた箇所は Begin/End Patch を分ける
+- 既存修正: **消す行は必ず `-`**、追加は `+`。直前・直後の文脈行（先頭スペース、各2〜3行）。read_file の本文と完全一致。`-` を文脈行にして省略しない
+- **`置換範囲:` は書かない**
+- 新規追加: **位置必須**。前後文脈（入れ先のクラス／直前メソッド等）＋`+`。Update File を使う（Add File は新規ファイル用）。文脈不可のときだけ `挿入行: N`
+- @@ は1 Patch に1回だけ
+- パスはワークスペース相対
+- トップレベル定数・フィールドのみも同様
 
 禁止（1つでもしたらやり直し）:
-- 変更行だけの断片（関数の一部行だけ）
-- 複数関数を1 Patch にまとめる
+- *** End Patch を付けない
 - クラス全体・ファイル全文の再掲
-- 新規関数なのに - 行を付ける／既存修正なのに - を省略する
-- **既存修正なのに置換範囲が無い**／開始・終了が read_file の行と対応しない
-- **新規挿入なのに挿入行番号が無い**／「適当な場所」「末尾付近」だけの曖昧指定
+- `置換範囲:` を書く（行番号指定は禁止）
+- 既存修正なのに `-` を省略する（削除行が出なくなる）
+- 「適当な場所」「末尾付近」だけの曖昧指定
+- 新規挿入で前後文脈も `挿入行:` も付けない（位置不明の `+` だけ）
 - @@ を2回以上
 - Add File／Markdown の ``` でパッチを包む
 - Begin/End や Update File の省略
@@ -736,7 +744,7 @@ const codingAssistExpectFileOutputHint = '押すと適用（もう一度で解�
 
 /// ＋メニュー「修正ソース提案を期待」の説明。
 const codingAssistExpectFixProposalHint =
-    '押すと適用（もう一度で解除）。関数単位の修正形式ルールを送信時に付けます。';
+    '押すと適用（もう一度で解除）。文脈行＋-／+ の修正形式ルールを送信時に付けます。';
 
 /// ＋メニュー「ドキュメント作成を期待」の説明。
 const codingAssistExpectDocumentCreateHint =
@@ -786,6 +794,45 @@ String codingAssistFetchLatestDocsPrompt(
 /// ＋メニュー「最新の情報を取得して調査」の説明。
 const codingAssistFetchLatestDocsHint =
     '押すと適用（もう一度で解除）。送信時に fetch_library_docs を必ず先に呼ぶ指示を付けます。歯車の「版付きライブラリ docs」が OFF のときは使えません。';
+
+/// 「URL を読んで調査」用。fetch_url を必須にする。
+String codingAssistFetchUrlInvestigatePrompt(
+  String draft, {
+  bool applyCustom = true,
+}) {
+  final builtIn = '''
+【URL を読んで調査・最優先で厳守】
+ブラウザ等で人が選んだページを根拠にする。学習データや記憶だけで結論を出さない。
+**必ず先に** 依頼文中の http(s) URL に対して `fetch_url` を呼んでから調査・回答する。
+任意ではなく必須。1回も呼ばずに結論や Patch を出してはいけない。
+
+手順:
+1. 依頼文から URL を拾う（最大 $codingUrlFetchMaxUrlsPerTurn 件。無いときは「URL を貼ってください」と短く返す）
+2. 各 URL について次を出す:
+```tool
+{"name":"fetch_url","args":{"url":"https://..."}}
+```
+3. tool 結果の url／title／本文を根拠にし、回答に引用 URL を含める
+4. 取れなかったらその旨を短く書き、ローカル調査や（使えるなら）fetch_library_docs で補う
+5. そのあと通常の調査と、同時に適用中の他の＋の完了形へ進む
+
+注意:
+- 自分で URL を推測・発明して取得しない。ページ内リンクの自動巡回もしない
+- ソース全文をネットに送る内容にしない（取得するのは公開 URL の本文のみ）
+''';
+  final rules = _customOr(
+    CodingCustomPromptId.fetchUrlInvestigate,
+    builtIn,
+    applyCustom: applyCustom,
+  );
+  final body = draft.trim();
+  if (body.isEmpty) return rules.trim();
+  return '$body\n\n$rules'.trim();
+}
+
+/// ＋メニュー「URL を読んで調査」の説明。
+const codingAssistFetchUrlInvestigateHint =
+    '押すと適用（もう一度で解除）。送信時に、貼った URL を fetch_url で必ず先に読む指示を付けます。検索 API は使いません。歯車の「URL からページを取得」が OFF のときは使えません。';
 
 /// ＋メニュー「タスク分解」の説明。
 const codingAssistTaskDecomposeHint =
@@ -906,6 +953,8 @@ String codingAssistApplyPromptActions(
       CodingPromptAction.fetchLatestDocs => codingAssistFetchLatestDocsPrompt(
         text,
       ),
+      CodingPromptAction.fetchUrlInvestigate =>
+          codingAssistFetchUrlInvestigatePrompt(text),
       CodingPromptAction.taskDecompose => codingAssistTaskDecomposePrompt(
         text,
         kind: kind,

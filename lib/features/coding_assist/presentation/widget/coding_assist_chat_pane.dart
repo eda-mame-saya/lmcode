@@ -66,7 +66,7 @@ class _ChatPane extends StatelessWidget {
     required this.hasEditorSelection,
     required this.onAttachSelection,
     required this.onReplaceSelectionWithProposal,
-    required this.onInsertAtCursorWithProposal,
+    required this.onInsertAtSuggestedLineWithProposal,
     required this.activeEditorAttachment,
     required this.onCollapse,
   });
@@ -77,7 +77,7 @@ class _ChatPane extends StatelessWidget {
   final Future<void> Function(CodingProposedPatch patch)
   onReplaceSelectionWithProposal;
   final Future<void> Function(CodingProposedPatch patch)
-  onInsertAtCursorWithProposal;
+  onInsertAtSuggestedLineWithProposal;
   final CodingAttachedOpenFile? Function() activeEditorAttachment;
   final VoidCallback onCollapse;
 
@@ -295,7 +295,7 @@ class _ChatPane extends StatelessWidget {
                 threadId: state.thread?.id,
                 patches: state.pendingPatches,
                 onReplaceSelection: onReplaceSelectionWithProposal,
-                onInsertAtCursor: onInsertAtCursorWithProposal,
+                onInsertAtSuggestedLine: onInsertAtSuggestedLineWithProposal,
               ),
             if (!historyOpen)
               Padding(
@@ -431,6 +431,7 @@ class _ChatPane extends StatelessWidget {
                         taskEvaluateEnabled:
                             codingTaskEvaluationSource(state.messages) != null,
                         webLibraryDocsEnabled: state.webLibraryDocsEnabled,
+                        webUrlFetchEnabled: state.webUrlFetchEnabled,
                         favorites: state.promptFavorites,
                         applied: state.appliedPromptActions,
                         onSelected: (action) {
@@ -450,6 +451,7 @@ class _ChatPane extends StatelessWidget {
                             case CodingPromptAction.expectDocumentEdit:
                             case CodingPromptAction.programAnalyze:
                             case CodingPromptAction.fetchLatestDocs:
+                            case CodingPromptAction.fetchUrlInvestigate:
                             case CodingPromptAction.taskDecompose:
                             case CodingPromptAction.runFlutterVerify:
                               _togglePromptAction(context, action);

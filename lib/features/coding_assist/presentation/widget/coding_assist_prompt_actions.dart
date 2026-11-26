@@ -22,6 +22,7 @@ class _AgentPromptActionsRow extends StatelessWidget {
       required this.selectionEnabled,
       required this.taskEvaluateEnabled,
       required this.webLibraryDocsEnabled,
+      required this.webUrlFetchEnabled,
       required this.favorites,
       required this.applied,
       required this.onSelected,
@@ -32,6 +33,7 @@ class _AgentPromptActionsRow extends StatelessWidget {
   final bool selectionEnabled;
   final bool taskEvaluateEnabled;
   final bool webLibraryDocsEnabled;
+  final bool webUrlFetchEnabled;
   final List<CodingPromptAction> favorites;
   final List<CodingPromptAction> applied;
   final ValueChanged<CodingPromptAction> onSelected;
@@ -171,6 +173,18 @@ class _AgentPromptActionsRow extends StatelessWidget {
             ),
             _menuItem(
               context,
+              action: CodingPromptAction.fetchUrlInvestigate,
+              hint: codingAssistFetchUrlInvestigateHint,
+              enabled: webUrlFetchEnabled,
+              isFavorite: favoriteSet.contains(
+                CodingPromptAction.fetchUrlInvestigate,
+              ),
+              isApplied: appliedSet.contains(
+                CodingPromptAction.fetchUrlInvestigate,
+              ),
+            ),
+            _menuItem(
+              context,
               action: CodingPromptAction.taskDecompose,
               hint: codingAssistTaskDecomposeHint,
               isFavorite: favoriteSet.contains(
@@ -221,7 +235,9 @@ class _AgentPromptActionsRow extends StatelessWidget {
             (action != CodingPromptAction.taskEvaluate ||
               taskEvaluateEnabled) &&
             (action != CodingPromptAction.fetchLatestDocs ||
-              webLibraryDocsEnabled),
+              webLibraryDocsEnabled) &&
+            (action != CodingPromptAction.fetchUrlInvestigate ||
+              webUrlFetchEnabled),
             applied: appliedSet.contains(action),
             onPressed: () => onSelected(action),
           ),

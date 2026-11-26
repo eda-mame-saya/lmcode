@@ -54,10 +54,11 @@ void main() {
   });
 
   group('codingReplyHasBrokenPatchFormat', () {
-    test('閉じ忘れも見出し落ちも壊れた形式', () {
+    test('救済できない閉じ忘れ・見出し落ちは壊れた形式', () {
+      // 見出し無しの未閉じ → 救済不可
       expect(
         codingReplyHasBrokenPatchFormat(
-          '*** Begin Patch\n*** Update File: lib/a.dart\n+x\n',
+          '*** Begin Patch\n@@\n+x\n',
         ),
         isTrue,
       );
@@ -73,6 +74,14 @@ void main() {
         ),
         isFalse,
       );
+    });
+
+    test('Update 付きの末尾未閉じは救済するため壊れた形式にしない', () {
+      const unclosed =
+          '*** Begin Patch\n*** Update File: lib/a.dart\n+x\n';
+      expect(codingReplyHasUnclosedPatch(unclosed), isTrue);
+      expect(codingReplyHasBrokenPatchFormat(unclosed), isFalse);
+      expect(CodingFenceParser.parse(unclosed).patches, hasLength(1));
     });
   });
 
@@ -91,10 +100,11 @@ void main() {
     });
 
     test('壊れた形式の種類で文を切り替える', () {
-      const unclosed = '*** Begin Patch\n*** Update File: lib/a.dart\n+x\n';
+      // 見出し無しの未閉じは End 向けの書き直し文
+      const unclosedNoHeader = '*** Begin Patch\n@@\n+x\n';
       const headerless = '*** Begin Patch\n@@\n+x\n*** End Patch\n';
       expect(
-        codingBrokenPatchRepairMessage(reply: unclosed),
+        codingBrokenPatchRepairMessage(reply: unclosedNoHeader),
         contains('End Patch が無いため'),
       );
       expect(

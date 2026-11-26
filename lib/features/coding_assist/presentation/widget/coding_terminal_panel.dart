@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_pty/flutter_pty.dart';
@@ -52,14 +52,48 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
   Pty? _pty;
   String? _startError;
   bool _exited = false;
-  bool _hasSelection = false;
+
+  /// 自前ドラッグ選択の開始位置（グローバル座標）。
+  /// xterm 内蔵 Pan がジェスチャ競合で効かない場合のフォールバック。
+  Offset? _dragSelectOrigin;
+  int? _dragSelectPointer;
+  bool _dragSelectActive = false;
+
+  /// VS Code 風の選択ハイライト（半透明青）。defaultTheme の薄い灰より視認しやすい。
+  static const _terminalTheme = TerminalTheme(
+    cursor: Color(0xAAAEAFAD),
+    selection: Color(0x662646A4),
+    foreground: Color(0xFFCCCCCC),
+    background: Color(0xFF1E1E1E),
+    black: Color(0xFF000000),
+    red: Color(0xFFCD3131),
+    green: Color(0xFF0DBC79),
+    yellow: Color(0xFFE5E510),
+    blue: Color(0xFF2472C8),
+    magenta: Color(0xFFBC3FBC),
+    cyan: Color(0xFF11A8CD),
+    white: Color(0xFFE5E5E5),
+    brightBlack: Color(0xFF666666),
+    brightRed: Color(0xFFF14C4C),
+    brightGreen: Color(0xFF23D18B),
+    brightYellow: Color(0xFFF5F543),
+    brightBlue: Color(0xFF3B8EEA),
+    brightMagenta: Color(0xFFD670D6),
+    brightCyan: Color(0xFF29B8DB),
+    brightWhite: Color(0xFFFFFFFF),
+    searchHitBackground: Color(0xFFFFFF2B),
+    searchHitBackgroundCurrent: Color(0xFF31FF26),
+    searchHitForeground: Color(0xFF000000),
+  );
 
   @override
   void initState() {
     super.initState();
     _terminal = Terminal(maxLines: 10000);
-    _terminalController = TerminalController();
-    _terminalController.addListener(_onControllerChanged);
+    // pointerInputs は端末アプリへのマウス報告用。選択ジェスチャ自体は別経路。
+    _terminalController = TerminalController(
+      pointerInputs: const PointerInputs({PointerInput.tap}),
+    );
     _focusNode = FocusNode(debugLabel: 'codingTerminal');
     _focusNode.addListener(_onFocusChanged);
     _terminal.onOutput = _onTerminalOutput;
@@ -86,16 +120,9 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
   void dispose() {
     _focusNode.removeListener(_onFocusChanged);
     _focusNode.dispose();
-    _terminalController.removeListener(_onControllerChanged);
     _killPty();
     _terminalController.dispose();
     super.dispose();
-  }
-
-  void _onControllerChanged() {
-    final next = _terminalController.selection != null;
-    if (next == _hasSelection) return;
-    setState(() => _hasSelection = next);
   }
 
   void _onFocusChanged() {
@@ -109,6 +136,78 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
   /// を呼び、日本語 IME 用の接続を確保する。
   void _ensureInputConnection() {
     _terminalViewKey.currentState?.requestKeyboard();
+  }
+
+  /// [TerminalViewState.renderTerminal] が未レイアウトだと例外になる。
+  bool _selectCharacters(Offset globalStart, [Offset? globalEnd]) {
+    final state = _terminalViewKey.currentState;
+    if (state == null) return false;
+    try {
+      final render = state.renderTerminal;
+      final start = render.globalToLocal(globalStart);
+      if (globalEnd == null) {
+        render.selectCharacters(start);
+      } else {
+        render.selectCharacters(start, render.globalToLocal(globalEnd));
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _onPointerDown(PointerDownEvent event) {
+    if (event.kind != PointerDeviceKind.mouse &&
+        event.kind != PointerDeviceKind.touch &&
+        event.kind != PointerDeviceKind.stylus) {
+      return;
+    }
+    if (event.buttons & kPrimaryButton == 0) return;
+
+    _dragSelectPointer = event.pointer;
+    _dragSelectOrigin = event.position;
+    _dragSelectActive = false;
+    _focusNode.requestFocus();
+  }
+
+  void _onPointerMove(PointerMoveEvent event) {
+    if (_dragSelectPointer != event.pointer) return;
+    if (event.buttons & kPrimaryButton == 0) return;
+    final origin = _dragSelectOrigin;
+    if (origin == null) return;
+
+    final distance = (event.position - origin).distance;
+    if (!_dragSelectActive) {
+      // スロップ未満はクリック扱い（ダブルクリック単語選択を潰さない）。
+      if (distance < kTouchSlop) return;
+      _dragSelectActive = true;
+    }
+    _selectCharacters(origin, event.position);
+  }
+
+  void _onPointerUp(PointerUpEvent event) {
+    if (_dragSelectPointer != event.pointer) return;
+    final origin = _dragSelectOrigin;
+    final wasDragging = _dragSelectActive;
+    _dragSelectPointer = null;
+    _dragSelectOrigin = null;
+    _dragSelectActive = false;
+
+    if (!wasDragging) {
+      // クリックのみ: 選択のクリア／単語選択は xterm 側に任せる。
+      _ensureInputConnection();
+      return;
+    }
+    if (origin != null) {
+      _selectCharacters(origin, event.position);
+    }
+  }
+
+  void _onPointerCancel(PointerCancelEvent event) {
+    if (_dragSelectPointer != event.pointer) return;
+    _dragSelectPointer = null;
+    _dragSelectOrigin = null;
+    _dragSelectActive = false;
   }
 
   void _onTerminalOutput(String data) {
@@ -137,10 +236,13 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
     _killPty();
     _terminal.buffer.clear();
     _terminal.setCursor(0, 0);
+    _terminalController.clearSelection();
+    _dragSelectPointer = null;
+    _dragSelectOrigin = null;
+    _dragSelectActive = false;
     setState(() {
       _startError = null;
       _exited = false;
-      _hasSelection = false;
     });
     _startShell();
   }
@@ -345,20 +447,28 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
                       ),
                     ),
                   ),
-                  if (_hasSelection)
-                    IconButton(
-                      tooltip: '選択範囲をコピー',
-                      onPressed: () async {
-                        await _copySelection();
-                      },
-                      icon: const Icon(Icons.copy, size: 16),
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(
-                        minWidth: 32,
-                        minHeight: 32,
-                      ),
-                    ),
+                  // TerminalView 全体を setState しないよう、コピーボタンだけ購読する。
+                  ListenableBuilder(
+                    listenable: _terminalController,
+                    builder: (context, _) {
+                      if (_terminalController.selection == null) {
+                        return const SizedBox.shrink();
+                      }
+                      return IconButton(
+                        tooltip: '選択範囲をコピー',
+                        onPressed: () async {
+                          await _copySelection();
+                        },
+                        icon: const Icon(Icons.copy, size: 16),
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 32,
+                          minHeight: 32,
+                        ),
+                      );
+                    },
+                  ),
                   if (_exited || _startError != null)
                     TextButton(
                       onPressed: _restartShell,
@@ -401,28 +511,32 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
                             ),
                           ),
                         )
-                      : TerminalView(
-                          _terminal,
-                          key: _terminalViewKey,
-                          controller: _terminalController,
-                          focusNode: _focusNode,
-                          theme: TerminalThemes.defaultTheme,
-                          textStyle: const TerminalStyle(
-                            fontSize: 12,
-                            fontFamily: 'monospace',
+                      : Listener(
+                          behavior: HitTestBehavior.translucent,
+                          onPointerDown: _onPointerDown,
+                          onPointerMove: _onPointerMove,
+                          onPointerUp: _onPointerUp,
+                          onPointerCancel: _onPointerCancel,
+                          child: TerminalView(
+                            _terminal,
+                            key: _terminalViewKey,
+                            controller: _terminalController,
+                            focusNode: _focusNode,
+                            theme: _terminalTheme,
+                            textStyle: const TerminalStyle(
+                              fontSize: 12,
+                              fontFamily: 'monospace',
+                            ),
+                            padding: const EdgeInsets.all(6),
+                            autofocus: false,
+                            // false: TextInputClient 経由で IME（日本語など）を受け付ける。
+                            // true だとハードキーのみになり変換入力が効かない。
+                            hardwareKeyboardOnly: false,
+                            keyboardType: TextInputType.text,
+                            backgroundOpacity: 1,
+                            onKeyEvent: _onKeyEvent,
+                            onSecondaryTapDown: _onSecondaryTap,
                           ),
-                          padding: const EdgeInsets.all(6),
-                          autofocus: false,
-                          // false: TextInputClient 経由で IME（日本語など）を受け付ける。
-                          // true だとハードキーのみになり変換入力が効かない。
-                          hardwareKeyboardOnly: false,
-                          keyboardType: TextInputType.text,
-                          backgroundOpacity: 1,
-                          onKeyEvent: _onKeyEvent,
-                          onSecondaryTapDown: _onSecondaryTap,
-                          onTapUp: (_, __) {
-                            _ensureInputConnection();
-                          },
                         ),
                 ),
               ),

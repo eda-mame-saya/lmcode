@@ -44,6 +44,7 @@ import '../../domain/coding_novel_formatter.dart';
 import '../../domain/coding_novel_keywords.dart';
 import '../../domain/coding_novel_ruby.dart';
 import '../../domain/coding_novel_settings.dart';
+import '../../domain/coding_inline_diff.dart';
 import '../../domain/coding_patch.dart';
 import '../../domain/coding_prompt_action.dart';
 import '../../domain/coding_task_evaluation.dart';
@@ -618,8 +619,8 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
     );
   }
 
-  /// 新規関数案を、提案行（なければカーソル位置）へ挿入する。
-  Future<void> _insertAtCursorWithProposal(
+  /// 新規挿入案を、提案の `挿入行` の先頭へ入れる（カーソル位置フォールバックなし）。
+  Future<void> _insertAtSuggestedLineWithProposal(
     BuildContext context,
     CodingProposedPatch patch,
   ) async {
@@ -628,14 +629,25 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
     final active = state.activeTabPath?.replaceAll('\\', '/');
     final proposed = patch.relativePath.replaceAll('\\', '/');
     final suggestedLine = patch.suggestedInsertLine;
+    if (suggestedLine == null || suggestedLine < 1) {
+      await showBrandConfirmDialog(
+        context: context,
+        title: '提案行に挿入',
+        message:
+            '挿入位置（前後文脈または挿入行）が無いため適用できません。'
+            'カードの「位置付きで再提案」を使ってください',
+        cancelLabel: '閉じる',
+        confirmLabel: 'OK',
+      );
+      return;
+    }
     if (active == null) {
       await showBrandConfirmDialog(
         context: context,
-        title: suggestedLine != null ? '提案行に挿入' : 'カーソル位置に挿入',
-        message: suggestedLine != null
-            ? '挿入先のファイルをタブで開いてから押してください'
-                  '（提案: ${patch.relativePath} の $suggestedLine 行目）'
-            : '挿入先のファイルをタブで開き、挿入したい位置にカーソルを置いてから押してください',
+        title: '提案行に挿入',
+        message:
+            '挿入先のファイルをタブで開いてから押してください'
+            '（提案: ${patch.relativePath} の $suggestedLine 行目）',
         cancelLabel: '閉じる',
         confirmLabel: 'OK',
       );
@@ -645,7 +657,7 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
     if (body == null || body.isEmpty) {
       await showBrandConfirmDialog(
         context: context,
-        title: suggestedLine != null ? '提案行に挿入' : 'カーソル位置に挿入',
+        title: '提案行に挿入',
         message:
             '提案から挿入用のソースを取り出せませんでした。'
             'カードの「ソースをコピー」で貼り付けるか、現状で再提案してください',
@@ -657,43 +669,28 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
 
     final CodeLineSelection insertAt;
     var insertText = body;
-    if (suggestedLine != null && suggestedLine > 0) {
-      final lines = _editorController.codeLines;
-      final lineCount = lines.length;
-      if (lineCount <= 0) {
-        insertAt = const CodeLineSelection.collapsed(index: 0, offset: 0);
-      } else if (suggestedLine > lineCount) {
-        // 提案行が末尾超え → 最終行の末尾へ追記
-        final last = lineCount - 1;
-        insertAt = CodeLineSelection.collapsed(
-          index: last,
-          offset: lines[last].length,
-        );
-        if (!insertText.startsWith('\n')) {
-          insertText = '\n$insertText';
-        }
-      } else {
-        insertAt = CodeLineSelection.collapsed(
-          index: suggestedLine - 1,
-          offset: 0,
-        );
-      }
-      if (!insertText.endsWith('\n')) {
-        insertText = '$insertText\n';
-      }
-    } else {
-      // 選択があってもキャレット位置（base）へ挿入し、選択範囲は消さない
-      final sel = _editorController.selection;
+    final lines = _editorController.codeLines;
+    final lineCount = lines.length;
+    if (lineCount <= 0) {
+      insertAt = const CodeLineSelection.collapsed(index: 0, offset: 0);
+    } else if (suggestedLine > lineCount) {
+      // 提案行が末尾超え → 最終行の末尾へ追記
+      final last = lineCount - 1;
       insertAt = CodeLineSelection.collapsed(
-        index: sel.baseIndex,
-        offset: sel.baseOffset,
+        index: last,
+        offset: lines[last].length,
       );
-      if (sel.baseOffset > 0 && !insertText.startsWith('\n')) {
+      if (!insertText.startsWith('\n')) {
         insertText = '\n$insertText';
       }
-      if (!insertText.endsWith('\n')) {
-        insertText = '$insertText\n';
-      }
+    } else {
+      insertAt = CodeLineSelection.collapsed(
+        index: suggestedLine - 1,
+        offset: 0,
+      );
+    }
+    if (!insertText.endsWith('\n')) {
+      insertText = '$insertText\n';
     }
     _editorController.replaceSelection(insertText, insertAt);
     _finishEditorPatchApply(
@@ -702,9 +699,7 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
       active: active,
       proposed: proposed,
       patchId: patch.id,
-      doneLabel: suggestedLine != null
-          ? '$suggestedLine 行目へ挿入しました'
-          : 'カーソル位置に挿入しました',
+      doneLabel: '$suggestedLine 行目へ挿入しました',
     );
   }
 
@@ -1091,9 +1086,9 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
                                                         context,
                                                         patch,
                                                       ),
-                                              onInsertAtCursorWithProposal:
+                                              onInsertAtSuggestedLineWithProposal:
                                                   (patch) =>
-                                                      _insertAtCursorWithProposal(
+                                                      _insertAtSuggestedLineWithProposal(
                                                         context,
                                                         patch,
                                                       ),

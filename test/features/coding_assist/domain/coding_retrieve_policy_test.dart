@@ -10,6 +10,7 @@ void main() {
         ragDepth: CodingRagDepth.workspace,
         userDocsEnabled: true,
         userCommunityEnabled: true,
+        userUrlFetchEnabled: true,
         allowOutboundErrorLogs: false,
       );
       expect(caps.docs, isTrue);
@@ -26,6 +27,7 @@ void main() {
         ragDepth: CodingRagDepth.deep,
         userDocsEnabled: true,
         userCommunityEnabled: false,
+        userUrlFetchEnabled: true,
         allowOutboundErrorLogs: false,
       );
       expect(off.community, isFalse);
@@ -36,6 +38,7 @@ void main() {
         ragDepth: CodingRagDepth.deep,
         userDocsEnabled: true,
         userCommunityEnabled: true,
+        userUrlFetchEnabled: true,
         allowOutboundErrorLogs: true,
       );
       expect(on.community, isTrue);
@@ -46,6 +49,7 @@ void main() {
         ragDepth: CodingRagDepth.deep,
         userDocsEnabled: true,
         userCommunityEnabled: false,
+        userUrlFetchEnabled: true,
         allowOutboundErrorLogs: false,
         failContext: true,
       );
@@ -59,6 +63,7 @@ void main() {
         ragDepth: CodingRagDepth.recent,
         userDocsEnabled: true,
         userCommunityEnabled: true,
+        userUrlFetchEnabled: true,
         allowOutboundErrorLogs: false,
       );
       expect(normal.docs, isFalse);
@@ -69,6 +74,7 @@ void main() {
         ragDepth: CodingRagDepth.recent,
         userDocsEnabled: true,
         userCommunityEnabled: true,
+        userUrlFetchEnabled: true,
         allowOutboundErrorLogs: false,
         failContext: true,
       );
@@ -79,6 +85,7 @@ void main() {
         ragDepth: CodingRagDepth.recent,
         userDocsEnabled: true,
         userCommunityEnabled: false,
+        userUrlFetchEnabled: true,
         allowOutboundErrorLogs: false,
         forceDocs: true,
       );
@@ -91,11 +98,48 @@ void main() {
         ragDepth: CodingRagDepth.keyword,
         userDocsEnabled: true,
         userCommunityEnabled: true,
+        userUrlFetchEnabled: true,
         allowOutboundErrorLogs: true,
         forceDocs: true,
       );
       expect(caps.docs, isFalse);
       expect(caps.community, isFalse);
+      expect(caps.fetchUrl, isFalse);
+    });
+
+    test('docs は userUrlFetch ON なら fetchUrl 可', () {
+      final caps = CodingRetrieveCapabilities.resolve(
+        webMode: CodingWebMode.docs,
+        ragDepth: CodingRagDepth.workspace,
+        userDocsEnabled: true,
+        userCommunityEnabled: false,
+        userUrlFetchEnabled: true,
+        allowOutboundErrorLogs: false,
+      );
+      expect(caps.fetchUrl, isTrue);
+    });
+
+    test('onDemand／failOnly の fetchUrl は forceFetchUrl が要る', () {
+      final idle = CodingRetrieveCapabilities.resolve(
+        webMode: CodingWebMode.onDemand,
+        ragDepth: CodingRagDepth.recent,
+        userDocsEnabled: true,
+        userCommunityEnabled: false,
+        userUrlFetchEnabled: true,
+        allowOutboundErrorLogs: false,
+      );
+      expect(idle.fetchUrl, isFalse);
+
+      final forced = CodingRetrieveCapabilities.resolve(
+        webMode: CodingWebMode.failOnly,
+        ragDepth: CodingRagDepth.recent,
+        userDocsEnabled: true,
+        userCommunityEnabled: false,
+        userUrlFetchEnabled: true,
+        allowOutboundErrorLogs: false,
+        forceFetchUrl: true,
+      );
+      expect(forced.fetchUrl, isTrue);
     });
 
     test('パターン定義の web_mode／rag_depth が DR-14 と一致', () {

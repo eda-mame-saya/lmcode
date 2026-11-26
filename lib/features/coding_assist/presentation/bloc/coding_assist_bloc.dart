@@ -21,6 +21,7 @@ import '../../data/coding_flutter_verify_runner.dart';
 import '../../data/coding_library_docs_fetcher.dart';
 import '../../data/coding_local_rag_store.dart';
 import '../../data/coding_registry_api_checker.dart';
+import '../../data/coding_url_fetcher.dart';
 import '../../data/coding_system_sleeper.dart';
 import '../../data/flutter_sdk_resolver.dart';
 import '../../domain/coding_add_file_conflict.dart';
@@ -45,6 +46,7 @@ import '../../data/datasources/coding_ui_settings_local_datasource.dart';
 import '../../domain/coding_agent_progress.dart';
 import '../../domain/coding_pattern.dart';
 import '../../domain/coding_retrieve_policy.dart';
+import '../../domain/coding_url_fetch.dart';
 import '../../domain/coding_patch.dart';
 import '../../domain/coding_verify_next_steps.dart';
 import '../../domain/coding_path_resolver.dart';
@@ -106,6 +108,8 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     on<CodingAssistApproveCreateFileRequested>(_onApproveCreateFile);
     on<CodingAssistRejectPatchRequested>(_onRejectPatch);
     on<CodingAssistMarkPatchAppliedRequested>(_onMarkPatchApplied);
+    on<CodingAssistKeepStagedPatchRequested>(_onKeepStagedPatch);
+    on<CodingAssistUndoStagedPatchRequested>(_onUndoStagedPatch);
     on<CodingAssistReproposePatchRequested>(_onReproposePatch);
     on<CodingAssistAddFileConflictChoiceRequested>(_onAddFileConflictChoice);
     on<CodingAssistNewThreadRequested>(_onNewThread);
@@ -134,6 +138,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     );
     on<CodingAssistWebLibraryDocsChanged>(_onWebLibraryDocsChanged);
     on<CodingAssistWebCommunitySearchChanged>(_onWebCommunitySearchChanged);
+    on<CodingAssistWebUrlFetchChanged>(_onWebUrlFetchChanged);
     on<CodingAssistOutboundErrorLogsChanged>(_onOutboundErrorLogsChanged);
     on<CodingAssistUiFontSizesChanged>(_onUiFontSizesChanged);
     on<CodingAssistHarnessChanged>(_onHarnessChanged);
@@ -242,6 +247,9 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
 
   /// いまの Agent ターンが検証失敗の再修正か（A2・failContext）。
   bool _agentTurnFailContext = false;
+
+  /// この Agent 往復で URL 取得を強制／許可する（＋または依頼文の URL）。
+  bool _agentTurnForceFetchUrl = false;
 
   /// 人の送信以降に自動で書けた Update／Add 件数。
   int _updatesAppliedThisCycle = 0;
@@ -436,6 +444,11 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       forceDocs: state.appliedPromptActions.contains(
         CodingPromptAction.fetchLatestDocs,
       ),
+      forceFetchUrl: _agentTurnForceFetchUrl ||
+          state.appliedPromptActions.contains(
+            CodingPromptAction.fetchUrlInvestigate,
+          ) ||
+          codingExtractHttpUrls(state.draft).isNotEmpty,
       failContext: failContext ?? _agentTurnFailContext,
     );
     if (caps.failDrivenActive) {
@@ -453,6 +466,11 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         ..writeln(CodingWorkspaceKindDetect.libraryDocsToolsFor().trim())
         ..writeln()
         ..writeln(codingRegistryApiToolPromptBuiltIn.trim());
+    }
+    if (caps.fetchUrl) {
+      buf
+        ..writeln()
+        ..writeln(codingUrlFetchToolPromptBuiltIn.trim());
     }
     if (caps.community) {
       buf
@@ -713,6 +731,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         .loadWebLibraryDocsEnabled();
     final webCommunitySearch = _uiSettingsLocalDataSource
         .loadWebCommunitySearchEnabled();
+    final webUrlFetch = _uiSettingsLocalDataSource.loadWebUrlFetchEnabled();
     final outboundErrorLogs = _uiSettingsLocalDataSource
         .loadOutboundErrorLogsEnabled();
     final autoSleep = _uiSettingsLocalDataSource.loadAutoSleepSettings();
@@ -830,6 +849,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         appliedPatternSystem: appliedPatternSystem,
         webLibraryDocsEnabled: webLibraryDocs,
         webCommunitySearchEnabled: webCommunitySearch,
+        webUrlFetchEnabled: webUrlFetch,
         outboundErrorLogsEnabled: outboundErrorLogs,
         autoSleepSettings: autoSleep,
         indentSize: indentSize,
@@ -2248,8 +2268,10 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
                   'Add File は出さない。別パスは出さない。説明だけで終わらない。',
             _CodingReproposeKind.addReviseExisting =>
               'このパスは既に存在します。新規作成も別パスへの退避もしない。'
-                  '【現状】を正として、提案の意図を *** Update File: $relativePath の -/+ で既存ファイルへ反映する。'
-                  'Add File は出さない。関数単位。既存関数は 置換範囲、新しい関数は 挿入行。',
+                  '【現状】を正として、提案の意図を *** Update File: $relativePath の文脈行＋-／+ で既存ファイルへ反映する。'
+                  'Add File は出さない。置換範囲は書かない。'
+                      '新規挿入は位置必須（前後文脈、または挿入行）。'
+                      '文脈も挿入行も無い + だけの提案は禁止。',
             _CodingReproposeKind.addChooseNewPath =>
               'このパスは既に存在するため上書きしない。Update File にもしない。'
                   '同じ内容を、衝突しない別のディレクトリ付き相対パスの *** Add File で出し直す。'
@@ -2260,8 +2282,11 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
             _CodingReproposeKind.generic =>
               body.trim().isEmpty
                   ? _reproposeAddPathGuidance(relativePath)
-                  : '既存ファイルなので -（削除）と +（追加）のペア必須。+ だけのパッチは不可。'
-                        '既存関数の修正は Patch 直前に 置換範囲: 開始-終了（この現状の行番号。両端含む）を付ける。',
+                  : '既存ファイルなので -（削除）と +（追加）のペア必須。'
+                        '新規挿入だけは前後文脈＋+、または挿入行: N＋+ で位置を必ず示す。'
+                        '文脈も挿入行も無い + だけの提案は禁止（カーソル挿入は無い）。'
+                        '前後の文脈行（先頭スペース）を付け、現状の行と完全一致する - 行で当てる。'
+                        '置換範囲は書かない（行番号は使わない）。',
           };
     final avoid = plan != null && plan.avoidPath.isNotEmpty
         ? '触らないパス: ${plan.avoidPath}\n'
@@ -2359,6 +2384,14 @@ $avoid$guidance
     _turnPreloadReads = preloadReads;
     final previousFailContext = _agentTurnFailContext;
     _agentTurnFailContext = failContext;
+    final previousForceFetchUrl = _agentTurnForceFetchUrl;
+    _agentTurnForceFetchUrl =
+        fixedPrompts.contains(CodingPromptAction.fetchUrlInvestigate) ||
+        state.appliedPromptActions.contains(
+          CodingPromptAction.fetchUrlInvestigate,
+        ) ||
+        codingExtractHttpUrls(userText).isNotEmpty ||
+        codingExtractHttpUrls(requestText).isNotEmpty;
     var autoSleepLatched = false;
     try {
       var baseMessages = thread.messages;
@@ -2503,11 +2536,17 @@ $avoid$guidance
         forceDocs: state.appliedPromptActions.contains(
           CodingPromptAction.fetchLatestDocs,
         ),
+        forceFetchUrl: _agentTurnForceFetchUrl ||
+            state.appliedPromptActions.contains(
+              CodingPromptAction.fetchUrlInvestigate,
+            ) ||
+            codingExtractHttpUrls(state.draft).isNotEmpty,
         failContext: _agentTurnFailContext,
       );
       final docsFetcher = caps.docs
           ? CodingLibraryDocsFetcher(workspaceRoot: root)
           : null;
+      final urlFetcher = caps.fetchUrl ? CodingUrlFetcher() : null;
       final communityFetcher = caps.community
           ? CodingCommunitySearchFetcher()
           : null;
@@ -2537,6 +2576,11 @@ $avoid$guidance
                   version: version,
                   ecosystem: ecosystem,
                 );
+              },
+        urlFetch: urlFetcher == null
+            ? null
+            : ({required String url, int? maxChars}) {
+                return urlFetcher.fetch(url: url, maxChars: maxChars);
               },
         capabilities: caps,
         communitySearchFetch: communityFetcher == null
@@ -3339,6 +3383,7 @@ $avoid$guidance
     } finally {
       _turnPreloadReads = previousPreload;
       _agentTurnFailContext = previousFailContext;
+      _agentTurnForceFetchUrl = previousForceFetchUrl;
       _resetStreamGuard();
       _autoCycleDepth--;
       if (trackAutoSleep && autoSleepLatched) {
@@ -5675,7 +5720,10 @@ $avoid$guidance
         .where((p) => p.id == patchId)
         .firstOrNull;
     if (patch == null) return;
-    if (patch.status == CodingPatchStatus.applied) return;
+    if (patch.status == CodingPatchStatus.applied ||
+        patch.status == CodingPatchStatus.staged) {
+      return;
+    }
 
     try {
       final rel = _normalizeWorkspacePath(patch.relativePath);
@@ -5695,69 +5743,81 @@ $avoid$guidance
 
       // 適用を試した本文。同じ Patch を同じ本文へ出し直したかの判定に使う。
       final triedBases = <String>[];
+      String? appliedBase;
       CodingPatchApplyResult tryApply(String base) {
         triedBases.add(base);
         final detailed = CodingPatchApplier.applyDetailed(
           baseContent: base,
           patch: workingPatch,
         );
-        if (detailed.status == CodingPatchApplyStatus.applied || !auto) {
-          return detailed;
+        CodingPatchApplyResult outcome = detailed;
+        if (detailed.status != CodingPatchApplyStatus.applied && auto) {
+          final ranged = CodingPatchApplier.applyReplaceRange(
+            baseContent: base,
+            patch: workingPatch,
+            maxLines: state.harness.maxReplaceRangeLines,
+          );
+          if (ranged != null) {
+            outcome = CodingPatchApplyResult.applied(ranged);
+          } else {
+            final inserted = CodingPatchApplier.applyInsertAtLine(
+              baseContent: base,
+              patch: workingPatch,
+            );
+            if (inserted != null) {
+              outcome = CodingPatchApplyResult.applied(inserted);
+            }
+          }
         }
-        final ranged = CodingPatchApplier.applyReplaceRange(
-          baseContent: base,
-          patch: workingPatch,
-          maxLines: state.harness.maxReplaceRangeLines,
-        );
-        if (ranged != null) {
-          return CodingPatchApplyResult.applied(ranged);
+        if (outcome.status == CodingPatchApplyStatus.applied) {
+          appliedBase = base;
         }
-        final inserted = CodingPatchApplier.applyInsertAtLine(
-          baseContent: base,
-          patch: workingPatch,
-        );
-        if (inserted != null) {
-          return CodingPatchApplyResult.applied(inserted);
-        }
-        return detailed;
+        return outcome;
       }
 
       CodingPatchApplyResult? best;
-      void consider(CodingPatchApplyResult r) {
+      String? bestBase;
+      void consider(CodingPatchApplyResult r, String base) {
         if (best == null) {
           best = r;
+          bestBase = base;
           return;
         }
         // applied を最優先、次に conflict、failed は最後
         if (r.status == CodingPatchApplyStatus.applied) {
           best = r;
+          bestBase = base;
         } else if (r.status == CodingPatchApplyStatus.addExistsConflict &&
             best!.status == CodingPatchApplyStatus.failed) {
           best = r;
+          bestBase = base;
         }
       }
 
       if (open != null) {
-        consider(tryApply(open.content));
+        consider(tryApply(open.content), open.content);
       }
       if (best?.status != CodingPatchApplyStatus.applied &&
           await file.exists()) {
         final disk = await CodingTextFile.read(file);
         if (open == null || disk != open.content) {
-          consider(tryApply(disk));
+          consider(tryApply(disk), disk);
         }
       }
       if (best?.status != CodingPatchApplyStatus.applied &&
           open == null &&
           !await file.exists()) {
-        consider(tryApply(''));
+        consider(tryApply(''), '');
       }
       // タブもディスクも無い／空扱いで未試行なら空ベースを試す
       if (best == null) {
-        consider(tryApply(open?.content ?? ''));
+        final fallback = open?.content ?? '';
+        consider(tryApply(fallback), fallback);
       }
 
       final outcome = best ?? const CodingPatchApplyResult.failed();
+      // Undo 用は実際にマッチしたベース（appliedBase／bestBase）を正とする。
+      final beforeForStage = appliedBase ?? bestBase;
 
       if (outcome.status == CodingPatchApplyStatus.addExistsConflict) {
         const msg = 'このパスは既に存在するため Add File を適用できません。Update で出し直します…';
@@ -5847,6 +5907,12 @@ $avoid$guidance
         return;
       }
 
+      final beforeContent = beforeForStage ?? open?.content ?? '';
+      final highlight = CodingPatchApplier.highlightRangeAfterApply(
+        beforeContent: beforeContent,
+        afterContent: nextContent,
+      );
+
       await file.parent.create(recursive: true);
       await file.writeAsString(nextContent);
       _rememberWrittenPath(rel);
@@ -5866,12 +5932,23 @@ $avoid$guidance
         ];
       }
 
-      final pending = _withPatchStatus(
-        state.pendingPatches,
-        patch.id,
-        CodingPatchStatus.applied,
-        relativePath: rel,
-      );
+      // 本文一致で入れたあとは staged（エディタで Keep／Undo）。
+      // ディスクにも書いて検証ループは回せる。Undo で before に戻す。
+      final pending = [
+        for (final p in state.pendingPatches)
+          if (p.id == patch.id)
+            p.copyWith(
+              status: CodingPatchStatus.staged,
+              relativePath: rel,
+              clearError: true,
+              stagedBeforeContent: beforeContent,
+              stagedAfterContent: nextContent,
+              stagedHighlightStart: highlight?.start,
+              stagedHighlightEnd: highlight?.end,
+            )
+          else
+            p,
+      ];
       final thread = state.thread?.copyWith(
         pendingPatches: pending,
         updatedAt: DateTime.now(),
@@ -5888,7 +5965,18 @@ $avoid$guidance
           pendingPatches: pending,
           thread: thread,
           bumpEditorBufferEpoch: true,
-          agentStatusMessage: auto ? '自動適用: $rel' : '適用: $rel',
+          revealLine: highlight?.start,
+          revealOffset: highlight == null ? null : 0,
+          revealLength: highlight == null
+              ? null
+              : _revealLengthForLines(
+                  nextContent,
+                  highlight.start,
+                  highlight.end,
+                ),
+          agentStatusMessage: auto
+              ? 'エディタに仮適用（Keep／Undo）: $rel'
+              : 'エディタに仮適用: $rel',
         ),
       );
     } catch (e) {
@@ -5896,10 +5984,31 @@ $avoid$guidance
     }
   }
 
+  /// 仮適用後の変更行を選択するための文字数（先頭行 offset 0 から終了行末まで）。
+  static int _revealLengthForLines(String content, int start1, int end1) {
+    final lines = content.replaceAll('\r\n', '\n').split('\n');
+    if (lines.isEmpty || start1 < 1) return 0;
+    final start = start1.clamp(1, lines.length) - 1;
+    final end = end1.clamp(start + 1, lines.length) - 1;
+    var len = 0;
+    for (var i = start; i <= end; i++) {
+      len += lines[i].length;
+      if (i < end) len += 1; // 改行
+    }
+    return len;
+  }
+
   Future<void> _onRejectPatch(
     CodingAssistRejectPatchRequested event,
     Emitter<CodingAssistState> emit,
   ) async {
+    final patch = state.pendingPatches
+        .where((p) => p.id == event.patchId)
+        .firstOrNull;
+    if (patch != null && patch.isStaged) {
+      await _restoreStagedPatch(patch, emit, remove: true);
+      return;
+    }
     final pending = [
       for (final p in state.pendingPatches)
         if (p.id != event.patchId) p,
@@ -5920,6 +6029,7 @@ $avoid$guidance
       state.pendingPatches,
       event.patchId,
       CodingPatchStatus.applied,
+      clearStaged: true,
     );
     final thread = state.thread?.copyWith(
       pendingPatches: pending,
@@ -5929,12 +6039,148 @@ $avoid$guidance
     emit(state.copyWith(pendingPatches: pending, thread: thread));
   }
 
+  Future<void> _onKeepStagedPatch(
+    CodingAssistKeepStagedPatchRequested event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    final patch = state.pendingPatches
+        .where((p) => p.id == event.patchId)
+        .firstOrNull;
+    if (patch == null || !patch.isStaged) return;
+    final pending = _withPatchStatus(
+      state.pendingPatches,
+      patch.id,
+      CodingPatchStatus.applied,
+      clearStaged: true,
+    );
+    final thread = state.thread?.copyWith(
+      pendingPatches: pending,
+      updatedAt: DateTime.now(),
+    );
+    if (thread != null) await _repository.saveThread(thread);
+    emit(
+      state.copyWith(
+        pendingPatches: pending,
+        thread: thread,
+        agentStatusMessage: 'Keep: ${patch.relativePath}',
+        clearError: true,
+      ),
+    );
+  }
+
+  Future<void> _onUndoStagedPatch(
+    CodingAssistUndoStagedPatchRequested event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    final patch = state.pendingPatches
+        .where((p) => p.id == event.patchId)
+        .firstOrNull;
+    if (patch == null || !patch.isStaged) return;
+    await _restoreStagedPatch(patch, emit, remove: false);
+  }
+
+  /// staged を適用前本文へ戻す。[remove] ならカード除去、さもなくば pending に戻す。
+  Future<void> _restoreStagedPatch(
+    CodingProposedPatch patch,
+    Emitter<CodingAssistState> emit, {
+    required bool remove,
+  }) async {
+    final root = state.workspaceRoot;
+    final rel = _normalizeWorkspacePath(patch.relativePath);
+    final before = patch.stagedBeforeContent;
+    if (root == null || rel.isEmpty || before == null) {
+      // 復元不能ならカードだけ片付ける
+      final pending = remove
+          ? [
+              for (final p in state.pendingPatches)
+                if (p.id != patch.id) p,
+            ]
+          : _withPatchStatus(
+              state.pendingPatches,
+              patch.id,
+              CodingPatchStatus.pending,
+              clearStaged: true,
+            );
+      final thread = state.thread?.copyWith(
+        pendingPatches: pending,
+        updatedAt: DateTime.now(),
+      );
+      if (thread != null) await _repository.saveThread(thread);
+      emit(
+        state.copyWith(
+          pendingPatches: pending,
+          thread: thread,
+          agentStatusMessage: remove ? '却下: $rel' : 'Undo（本文なし）: $rel',
+        ),
+      );
+      return;
+    }
+
+    try {
+      final abs = p.join(root, rel);
+      final file = File(abs);
+      await file.parent.create(recursive: true);
+      await file.writeAsString(before);
+      _rememberWrittenPath(rel);
+
+      var tabs = state.openTabs;
+      final open = tabs
+          .where((t) => t.relativePath.replaceAll('\\', '/') == rel)
+          .firstOrNull;
+      if (open != null) {
+        tabs = [
+          for (final t in tabs)
+            if (t.relativePath.replaceAll('\\', '/') == rel)
+              t.copyWith(content: before, dirty: false)
+            else
+              t,
+        ];
+      }
+
+      final pending = remove
+          ? [
+              for (final p in state.pendingPatches)
+                if (p.id != patch.id) p,
+            ]
+          : [
+              for (final p in state.pendingPatches)
+                if (p.id == patch.id)
+                  p.copyWith(
+                    status: CodingPatchStatus.pending,
+                    clearError: true,
+                    clearStaged: true,
+                  )
+                else
+                  p,
+            ];
+      final thread = state.thread?.copyWith(
+        pendingPatches: pending,
+        updatedAt: DateTime.now(),
+      );
+      if (thread != null) await _repository.saveThread(thread);
+      emit(
+        state.copyWith(
+          openTabs: tabs,
+          activeTabPath: rel,
+          pendingPatches: pending,
+          thread: thread,
+          bumpEditorBufferEpoch: true,
+          agentStatusMessage: remove ? '却下（Undo）: $rel' : 'Undo: $rel',
+          clearError: true,
+        ),
+      );
+    } catch (e) {
+      emit(state.copyWith(errorMessage: 'Undo 失敗: $e'));
+    }
+  }
+
   /// 指定パッチの status を更新（カードはリストに残す）。
   static List<CodingProposedPatch> _withPatchStatus(
     List<CodingProposedPatch> patches,
     String patchId,
     CodingPatchStatus status, {
     String? relativePath,
+    bool clearStaged = false,
   }) {
     return [
       for (final p in patches)
@@ -5943,6 +6189,7 @@ $avoid$guidance
             status: status,
             relativePath: relativePath,
             clearError: true,
+            clearStaged: clearStaged,
           )
         else
           p,
@@ -6684,6 +6931,37 @@ $avoid$guidance
     }
   }
 
+  Future<void> _onWebUrlFetchChanged(
+    CodingAssistWebUrlFetchChanged event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    if (state.isGenerating || state.isLlmBusy) return;
+    if (state.webUrlFetchEnabled == event.enabled) return;
+    try {
+      await _uiSettingsLocalDataSource.saveWebUrlFetchEnabled(event.enabled);
+      var applied = state.appliedPromptActions;
+      if (!event.enabled &&
+          applied.contains(CodingPromptAction.fetchUrlInvestigate)) {
+        applied = [
+          for (final action in applied)
+            if (action != CodingPromptAction.fetchUrlInvestigate) action,
+        ];
+      }
+      emit(
+        state.copyWith(
+          webUrlFetchEnabled: event.enabled,
+          appliedPromptActions: applied,
+          clearAppliedPromptActions: applied.isEmpty,
+          agentStatusMessage: event.enabled
+              ? 'URL からページを取得: ON'
+              : 'URL からページを取得: OFF',
+        ),
+      );
+    } catch (e) {
+      emit(state.copyWith(errorMessage: 'URL 取得設定の保存失敗: $e'));
+    }
+  }
+
   Future<void> _onOutboundErrorLogsChanged(
     CodingAssistOutboundErrorLogsChanged event,
     Emitter<CodingAssistState> emit,
@@ -6710,6 +6988,7 @@ $avoid$guidance
   /// 現在のパターンとユーザー設定から参照能力を決める。
   CodingRetrieveCapabilities _retrieveCapabilities({
     bool forceDocs = false,
+    bool forceFetchUrl = false,
     bool failContext = false,
   }) {
     final system = CodingPatternProfiles.systemFor(state.index?.kind);
@@ -6720,8 +6999,10 @@ $avoid$guidance
       ragDepth: profile.ragDepth,
       userDocsEnabled: state.webLibraryDocsEnabled,
       userCommunityEnabled: state.webCommunitySearchEnabled,
+      userUrlFetchEnabled: state.webUrlFetchEnabled,
       allowOutboundErrorLogs: state.outboundErrorLogsEnabled,
       forceDocs: forceDocs,
+      forceFetchUrl: forceFetchUrl,
       failContext: failContext,
     );
   }

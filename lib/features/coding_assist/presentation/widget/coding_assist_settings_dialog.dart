@@ -43,6 +43,7 @@ class _CodingAssistSettingsDialog extends StatelessWidget {
                   c.localLlm.codingAutoAllowReadFile ||
               p.webLibraryDocsEnabled != c.webLibraryDocsEnabled ||
               p.webCommunitySearchEnabled != c.webCommunitySearchEnabled ||
+              p.webUrlFetchEnabled != c.webUrlFetchEnabled ||
               p.outboundErrorLogsEnabled != c.outboundErrorLogsEnabled ||
               p.autoSleepSettings != c.autoSleepSettings ||
               p.isGenerating != c.isGenerating ||
@@ -243,6 +244,21 @@ class _CodingAssistSettingsDialog extends StatelessWidget {
                       ? null
                       : (v) => context.read<CodingAssistBloc>().add(
                           CodingAssistWebCommunitySearchChanged(v),
+                        ),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('URL からページを取得'),
+                  subtitle: Text(
+                    state.webUrlFetchEnabled
+                        ? '貼った http(s) URL を fetch_url で読む（検索 API・キー不要）'
+                        : '無効。レジストリ Docs／ローカルのみ',
+                  ),
+                  value: state.webUrlFetchEnabled,
+                  onChanged: busy
+                      ? null
+                      : (v) => context.read<CodingAssistBloc>().add(
+                          CodingAssistWebUrlFetchChanged(v),
                         ),
                 ),
                 SwitchListTile(

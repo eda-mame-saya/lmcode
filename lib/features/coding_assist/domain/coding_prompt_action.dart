@@ -10,6 +10,7 @@ enum CodingPromptAction {
   expectDocumentEdit,
   programAnalyze,
   fetchLatestDocs,
+  fetchUrlInvestigate,
   taskDecompose,
   taskEvaluate,
   runFlutterVerify;
@@ -32,6 +33,7 @@ enum CodingPromptAction {
     expectDocumentEdit => '文書',
     programAnalyze => '分析',
     fetchLatestDocs => '最新',
+    fetchUrlInvestigate => 'URL',
     taskDecompose => '分解',
     taskEvaluate => '評価',
     runFlutterVerify => 'テスト',
@@ -49,6 +51,7 @@ enum CodingPromptAction {
     expectDocumentEdit => '修正ドキュメント提案を期待',
     programAnalyze => 'プログラム分析',
     fetchLatestDocs => '最新の情報を取得して調査',
+    fetchUrlInvestigate => 'URL を読んで調査',
     taskDecompose => 'タスク分解',
     taskEvaluate => 'タスク評価',
     runFlutterVerify => 'テストを実行',

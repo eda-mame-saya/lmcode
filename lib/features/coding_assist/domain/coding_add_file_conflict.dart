@@ -208,7 +208,7 @@ bool _neverUnavailable(String path) => false;
 String _updateOnly(String path) =>
     'このパスだけを *** Update File: $path で直す。'
     'Add File は出さない。別パスは出さない。説明だけで終わらない。'
-    '既存関数は 置換範囲 と -/+。+ のみは禁止。';
+    '既存修正は文脈行＋-／+。置換範囲は書かない。既存修正に + のみは禁止。';
 
 String _addOnly({required String existing, required String dest}) =>
     '提案の対象は既存ファイルと違う。$existing は触らない。'
@@ -218,7 +218,7 @@ String _addOnly({required String existing, required String dest}) =>
 String _updateElsewhere({required String existing, required String dest}) =>
     '提案の対象は $dest に既にある。*** Update File: $dest だけを出す。'
     '$existing への Add File と Update File は出さない。説明だけで終わらない。'
-    '既存関数は 置換範囲 と -/+。+ のみは禁止。';
+    '既存修正は文脈行＋-／+。置換範囲は書かない。既存修正に + のみは禁止。';
 
 String _codingSnake(String name) {
   final spaced = name
