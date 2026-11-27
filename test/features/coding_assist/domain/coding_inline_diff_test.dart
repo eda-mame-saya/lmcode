@@ -79,5 +79,106 @@ void main() {
       expect(preview.deletedLines, ['old']);
       expect(preview.insertedLines, ['new']);
     });
+
+    test('top and bottom edits keep the middle as equal lines', () {
+      final middle = [for (var i = 0; i < 30; i++) 'mid$i'];
+      final before = ['top', ...middle, 'bottom'].join('\n');
+      final after = ['TOP', ...middle, 'BOTTOM'].join('\n');
+      final lines = CodingInlineDiff.linesFromBeforeAfter(
+        beforeContent: '$before\n',
+        afterContent: '$after\n',
+      );
+      final preview = CodingInlineDiff.changePreview(lines);
+      expect(preview.deletedLines, ['top', 'bottom']);
+      expect(preview.insertedLines, ['TOP', 'BOTTOM']);
+      expect(
+        lines.where((e) => e.op == CodingInlineDiffOp.equal).length,
+        30,
+      );
+      final hunks = CodingInlineDiff.hunksFromLines(lines);
+      expect(hunks.length, 2);
+      expect(hunks[0].deletedLines, ['top']);
+      expect(hunks[0].insertedLines, ['TOP']);
+      expect(hunks[0].beforeStart, 1);
+      expect(hunks[1].deletedLines, ['bottom']);
+      expect(hunks[1].insertedLines, ['BOTTOM']);
+      expect(hunks[1].beforeStart, 32);
+      expect(hunks[1].afterStart, 32);
+    });
+
+    test('separate edits inside the body become separate hunks', () {
+      const before = 'a\nb\nc\nd\ne\nf\ng\n';
+      const after = 'a\nB\nc\nd\ne\nF\ng\n';
+      final hunks = CodingInlineDiff.hunks(
+        beforeContent: before,
+        afterContent: after,
+      );
+      expect(hunks.length, 2);
+      expect(hunks[0].deletedLines, ['b']);
+      expect(hunks[1].insertedLines, ['F']);
+    });
+  });
+
+  group('CodingInlineDiff.resolveHunk', () {
+    const before = 'a\nm1\nm2\nz\n';
+    const after = 'A\nm1\nm2\nZ\n';
+
+    test('keep adopts only that hunk into the undo baseline', () {
+      final r = CodingInlineDiff.resolveHunk(
+        beforeContent: before,
+        afterContent: after,
+        hunkIndex: 0,
+        keep: true,
+      )!;
+      expect(r.beforeContent, 'A\nm1\nm2\nz\n');
+      expect(r.afterContent, after);
+      expect(r.remainingHunks, 1);
+    });
+
+    test('undo reverts only that hunk in the current content', () {
+      final r = CodingInlineDiff.resolveHunk(
+        beforeContent: before,
+        afterContent: after,
+        hunkIndex: 1,
+        keep: false,
+      )!;
+      expect(r.beforeContent, before);
+      expect(r.afterContent, 'A\nm1\nm2\nz\n');
+      expect(r.remainingHunks, 1);
+    });
+
+    test('resolving every hunk leaves no remaining diff', () {
+      var b = before;
+      var a = after;
+      final first = CodingInlineDiff.resolveHunk(
+        beforeContent: b,
+        afterContent: a,
+        hunkIndex: 0,
+        keep: true,
+      )!;
+      b = first.beforeContent;
+      a = first.afterContent;
+      final second = CodingInlineDiff.resolveHunk(
+        beforeContent: b,
+        afterContent: a,
+        hunkIndex: 0,
+        keep: false,
+      )!;
+      expect(second.remainingHunks, 0);
+      expect(second.afterContent, 'A\nm1\nm2\nz\n');
+      expect(second.beforeContent, second.afterContent);
+    });
+
+    test('unknown hunk returns null', () {
+      expect(
+        CodingInlineDiff.resolveHunk(
+          beforeContent: before,
+          afterContent: after,
+          hunkIndex: 9,
+          keep: true,
+        ),
+        isNull,
+      );
+    });
   });
 }

@@ -1,5 +1,9 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../../core/network/web_http_client.dart';
+import '../../../../core/network/web_proxy_settings.dart';
 import '../../domain/entities/coding_llm_backend.dart';
 import '../../domain/entities/connection_settings.dart';
 import '../../domain/entities/generative_ai_provider.dart';
@@ -9,10 +13,20 @@ import '../../domain/entities/strata_connection_settings.dart';
 /// 接続設定のローカル永続化。
 class ApiSettingsLocalDataSource {
   ApiSettingsLocalDataSource({
-    required SharedPreferences preferences
-  })  : _preferences = preferences;
+    required SharedPreferences preferences,
+    FlutterSecureStorage? secureStorage,
+  })  : _preferences = preferences,
+        _secureStorage = secureStorage;
 
   final SharedPreferences _preferences;
+  final FlutterSecureStorage? _secureStorage;
+
+  static const _prefWebProxyMode = 'web_proxy_mode';
+  static const _prefWebProxyHost = 'web_proxy_host';
+  static const _prefWebProxyPort = 'web_proxy_port';
+  static const _prefWebProxyUsername = 'web_proxy_username';
+  static const _prefWebProxyBypass = 'web_proxy_bypass';
+  static const _secureWebProxyPassword = 'web_proxy_password';
 
   static const _prefAiProvider = 'generative_ai_provider';
   static const _prefLocalLlmHost = 'local_llm_host';
@@ -103,6 +117,9 @@ class ApiSettingsLocalDataSource {
       thinkingEffort: _preferences.getString(_prefStrataThinkingEffort),
     );
 
+    final webProxy = await loadWebProxy();
+    WebProxyRuntime.update(webProxy);
+
     return ConnectionSettings(
       localLlm: localLlm,
       strata: strata,
@@ -111,7 +128,48 @@ class ApiSettingsLocalDataSource {
       ),
       provider: provider,
       dartSdkPath: _preferences.getString(_prefDartSdkPath) ?? '',
+      webProxy: webProxy,
     );
+  }
+
+  /// Web 取得用プロキシ設定。パスワードのみセキュアストレージ。
+  Future<WebProxySettings> loadWebProxy() async {
+    var password = '';
+    try {
+      password = await _secureStorage?.read(key: _secureWebProxyPassword) ?? '';
+    } catch (e) {
+      debugPrint('[WebProxy] パスワード読込に失敗: $e');
+    }
+    return WebProxySettings(
+      mode: WebProxyMode.fromStorage(_preferences.getString(_prefWebProxyMode)),
+      host: _preferences.getString(_prefWebProxyHost) ?? '',
+      port: _preferences.getInt(_prefWebProxyPort) ??
+          WebProxySettings.defaultPort,
+      username: _preferences.getString(_prefWebProxyUsername) ?? '',
+      password: password,
+      bypass: _preferences.getString(_prefWebProxyBypass) ?? '',
+    );
+  }
+
+  Future<void> _saveWebProxy(WebProxySettings proxy) async {
+    await _preferences.setString(_prefWebProxyMode, proxy.mode.storageValue);
+    await _preferences.setString(_prefWebProxyHost, proxy.host.trim());
+    await _preferences.setInt(_prefWebProxyPort, proxy.port);
+    await _preferences.setString(_prefWebProxyUsername, proxy.username.trim());
+    await _preferences.setString(_prefWebProxyBypass, proxy.bypass.trim());
+    try {
+      if (proxy.password.isEmpty) {
+        await _secureStorage?.delete(key: _secureWebProxyPassword);
+      } else {
+        await _secureStorage?.write(
+          key: _secureWebProxyPassword,
+          value: proxy.password,
+        );
+      }
+    } catch (e) {
+      debugPrint('[WebProxy] パスワード保存に失敗: $e');
+    }
+    WebProxyRuntime.update(proxy);
   }
 
   Future<void> save(ConnectionSettings settings) async {
@@ -198,6 +256,7 @@ class ApiSettingsLocalDataSource {
       _prefDartSdkPath,
       settings.dartSdkPath.trim(),
     );
+    await _saveWebProxy(settings.webProxy);
     await _preferences.remove(_prefLocalLlmModel);
     await _preferences.remove(_prefLocalLlmCustomId);
     await _preferences.remove(_prefLocalLlmCustomLabel);

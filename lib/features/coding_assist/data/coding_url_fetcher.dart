@@ -1,5 +1,6 @@
 import 'package:http/http.dart' as http;
 
+import '../../../core/network/web_http_client.dart';
 import '../domain/coding_url_fetch.dart';
 
 /// ユーザー提示 URL を HTTPS で取得し、本文を clip して返す。
@@ -7,7 +8,7 @@ final class CodingUrlFetcher {
   CodingUrlFetcher({
     http.Client? httpClient,
     this.maxChars = codingUrlFetchMaxChars,
-  }) : _http = httpClient ?? http.Client();
+  }) : _http = httpClient ?? createWebHttpClient();
 
   final http.Client _http;
   final int maxChars;

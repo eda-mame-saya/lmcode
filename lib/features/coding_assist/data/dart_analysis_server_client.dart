@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../domain/coding_lsp_snippet.dart';
+
 /// 最小 LSP クライアント（initialize / document sync / completion）。
 class DartAnalysisServerClient {
   Process? _process;
@@ -23,6 +25,10 @@ class DartAnalysisServerClient {
     List<String> arguments = const ['language-server', '--protocol=lsp'],
     required String workspaceRoot,
     Map<String, String>? environment,
+
+    /// 補完をスニペット形式（キャレット位置 `$0` 付き）で受け取る。
+    /// Dart の named 引数補完（`child: ,`）をカンマの左に止めるために使う。
+    bool snippetSupport = false,
   }) async {
     await stop();
     final root = workspaceRoot.trim();
@@ -48,7 +54,10 @@ class DartAnalysisServerClient {
         'textDocument': {
           'completion': {
             'completionItem': {
-              'snippetSupport': false,
+              // true にすると `child: $0,` のようにキャレット位置（$0）が届く。
+              // false だと `child: ,` の平文のみで、位置が分からず語末になる。
+              // スニペットは CodingLspSnippetParser で本文とキャレットに分解する。
+              'snippetSupport': snippetSupport,
             },
           },
           'definition': {'linkSupport': true},
@@ -242,8 +251,16 @@ class DartAnalysisServerClient {
           insertText = te['newText'] as String;
         }
       }
-      // スニペット $0 等は簡易除去
-      insertText = insertText.replaceAll(RegExp(r'\$\{?\d+:?[^}]*\}?'), '');
+      // スニペットは本文とキャレット位置に分解する（キャレットは $0 または最初のタブストップ）。
+      int? cursorOffset;
+      final isSnippet =
+          raw['insertTextFormat'] == 2 ||
+          CodingLspSnippetParser.hasTabStop(insertText);
+      if (isSnippet) {
+        final snippet = CodingLspSnippetParser.parse(insertText);
+        insertText = snippet.text;
+        cursorOffset = snippet.cursorOffset;
+      }
       final detail = raw['detail'] is String ? raw['detail'] as String : null;
       final kind = raw['kind'] is int ? raw['kind'] as int : null;
       out.add(
@@ -252,6 +269,7 @@ class DartAnalysisServerClient {
           insertText: insertText,
           detail: detail,
           kind: kind,
+          cursorOffset: cursorOffset,
         ),
       );
       if (out.length >= 80) break;
@@ -383,10 +401,14 @@ class DartLspCompletionItem {
     required this.insertText,
     this.detail,
     this.kind,
+    this.cursorOffset,
   });
 
   final String label;
   final String insertText;
+
+  /// スニペット由来のとき、確定後のキャレット位置（[insertText] 内のオフセット）。
+  final int? cursorOffset;
   final String? detail;
   final int? kind;
 }

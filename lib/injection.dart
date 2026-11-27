@@ -2,6 +2,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:get_it/get_it.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'core/network/web_http_client.dart';
 import 'core/theme/app_theme_controller.dart';
 import 'features/api_settings/data/datasources/api_settings_local_datasource.dart';
 import 'features/api_settings/data/datasources/custom_llm_models_local_datasource.dart';
@@ -52,10 +53,15 @@ Future<void> configureDependencies() async {
   getIt.registerLazySingleton<ApiSettingsLocalDataSource>(
     () => ApiSettingsLocalDataSource(
       preferences: getIt(),
+      secureStorage: getIt(),
     ),
   );
   getIt.registerLazySingleton<ApiSettingsRepository>(
     () => ApiSettingsRepositoryImpl(localDataSource: getIt()),
+  );
+  // Web 取得用プロキシを起動時に反映（S11 §4.7）
+  WebProxyRuntime.update(
+    await getIt<ApiSettingsLocalDataSource>().loadWebProxy(),
   );
 
   getIt.registerLazySingleton<DriveLocalDataSource>(

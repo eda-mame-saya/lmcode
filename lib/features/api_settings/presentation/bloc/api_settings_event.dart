@@ -1,5 +1,6 @@
 import 'package:equatable/equatable.dart';
 
+import '../../../../core/network/web_proxy_settings.dart';
 import '../../domain/entities/coding_llm_backend.dart';
 import '../../domain/entities/custom_llm_model.dart';
 import '../../domain/entities/generative_ai_provider.dart';
@@ -134,6 +135,58 @@ final class ApiSettingsStrataModelIdChanged extends ApiSettingsEvent {
 
   @override
   List<Object?> get props => [value];
+}
+
+final class ApiSettingsWebProxyModeChanged extends ApiSettingsEvent {
+  const ApiSettingsWebProxyModeChanged(this.mode);
+  final WebProxyMode mode;
+
+  @override
+  List<Object?> get props => [mode];
+}
+
+final class ApiSettingsWebProxyHostChanged extends ApiSettingsEvent {
+  const ApiSettingsWebProxyHostChanged(this.value);
+  final String value;
+
+  @override
+  List<Object?> get props => [value];
+}
+
+final class ApiSettingsWebProxyPortChanged extends ApiSettingsEvent {
+  const ApiSettingsWebProxyPortChanged(this.value);
+  final String value;
+
+  @override
+  List<Object?> get props => [value];
+}
+
+final class ApiSettingsWebProxyUsernameChanged extends ApiSettingsEvent {
+  const ApiSettingsWebProxyUsernameChanged(this.value);
+  final String value;
+
+  @override
+  List<Object?> get props => [value];
+}
+
+final class ApiSettingsWebProxyPasswordChanged extends ApiSettingsEvent {
+  const ApiSettingsWebProxyPasswordChanged(this.value);
+  final String value;
+
+  @override
+  List<Object?> get props => [value];
+}
+
+final class ApiSettingsWebProxyBypassChanged extends ApiSettingsEvent {
+  const ApiSettingsWebProxyBypassChanged(this.value);
+  final String value;
+
+  @override
+  List<Object?> get props => [value];
+}
+
+final class ApiSettingsWebProxyTestRequested extends ApiSettingsEvent {
+  const ApiSettingsWebProxyTestRequested();
 }
 
 final class ApiSettingsSaveRequested extends ApiSettingsEvent {

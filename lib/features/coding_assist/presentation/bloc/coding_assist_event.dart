@@ -183,6 +183,26 @@ final class CodingAssistUndoStagedPatchRequested extends CodingAssistEvent {
   List<Object?> get props => [patchId];
 }
 
+/// 仮適用（staged）のうち [hunkIndex] 番目の変更塊だけ Keep する。
+final class CodingAssistKeepStagedHunkRequested extends CodingAssistEvent {
+  const CodingAssistKeepStagedHunkRequested(this.patchId, this.hunkIndex);
+  final String patchId;
+  final int hunkIndex;
+
+  @override
+  List<Object?> get props => [patchId, hunkIndex];
+}
+
+/// 仮適用（staged）のうち [hunkIndex] 番目の変更塊だけ Undo する。
+final class CodingAssistUndoStagedHunkRequested extends CodingAssistEvent {
+  const CodingAssistUndoStagedHunkRequested(this.patchId, this.hunkIndex);
+  final String patchId;
+  final int hunkIndex;
+
+  @override
+  List<Object?> get props => [patchId, hunkIndex];
+}
+
 /// 適用失敗したパッチを、現状ファイルを正として Agent に再提案させる。
 final class CodingAssistReproposePatchRequested extends CodingAssistEvent {
   const CodingAssistReproposePatchRequested(this.patchId);

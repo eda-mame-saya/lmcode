@@ -332,6 +332,16 @@ class _PatchCard extends StatelessWidget {
               : '追加プレビュー（位置未指定）')
         : '差分プレビュー';
     final diff = codingAssistPatchDiffPreview(patch);
+    final stagedBefore = patch.stagedBeforeContent;
+    final stagedAfter = patch.stagedAfterContent;
+    // staged は変更塊ごとに Keep／Undo できるよう hunk 単位で見せる。
+    final stagedHunks = isStaged && stagedBefore != null && stagedAfter != null
+        ? CodingInlineDiff.hunks(
+            beforeContent: stagedBefore,
+            afterContent: stagedAfter,
+          )
+        : const <CodingInlineDiffHunk>[];
+    final multiHunk = stagedHunks.length > 1;
     final source = codingAssistPatchReplacementBody(patch);
     final scheme = Theme.of(context).colorScheme;
     return Card(
@@ -375,7 +385,9 @@ class _PatchCard extends StatelessWidget {
             if (isStaged) ...[
               const SizedBox(height: 2),
               Text(
-                patch.stagedHighlightStart != null &&
+                multiHunk
+                    ? 'エディタに仮適用済み（変更 ${stagedHunks.length} 箇所）。箇所ごとに Keep／Undo、または一括で操作'
+                    : patch.stagedHighlightStart != null &&
                         patch.stagedHighlightEnd != null
                     ? 'エディタに仮適用済み（${patch.stagedHighlightStart}-${patch.stagedHighlightEnd} 行）。Keep で確定、Undo で戻す'
                     : 'エディタに仮適用済み。Keep で確定、Undo で戻す',
@@ -405,7 +417,9 @@ class _PatchCard extends StatelessWidget {
               ),
             ],
             const SizedBox(height: 4),
-            if (diff != null)
+            if (stagedHunks.isNotEmpty)
+              _PatchHunkListPane(patchId: patch.id, hunks: stagedHunks)
+            else if (diff != null)
               _PatchDiffPreviewPane(caption: diffCaption, diff: diff)
             else
               SizedBox(
@@ -437,13 +451,13 @@ class _PatchCard extends StatelessWidget {
                     onPressed: () => context.read<CodingAssistBloc>().add(
                       CodingAssistKeepStagedPatchRequested(patch.id),
                     ),
-                    child: const Text('Keep'),
+                    child: Text(multiHunk ? 'すべて Keep' : 'Keep'),
                   ),
                   OutlinedButton(
                     onPressed: () => context.read<CodingAssistBloc>().add(
                       CodingAssistUndoStagedPatchRequested(patch.id),
                     ),
-                    child: const Text('Undo'),
+                    child: Text(multiHunk ? 'すべて Undo' : 'Undo'),
                   ),
                 ] else if (isApplied) ...[
                   OutlinedButton(
@@ -552,6 +566,82 @@ Future<void> _copyPatchSource(BuildContext context, String source) async {
   ScaffoldMessenger.of(
     context,
   ).showSnackBar(const SnackBar(content: Text('ソースをコピーしました')));
+}
+
+/// 仮適用中の差分を変更塊（hunk）ごとに並べ、箇所別に Keep／Undo できる。
+class _PatchHunkListPane extends StatelessWidget {
+  const _PatchHunkListPane({required this.patchId, required this.hunks});
+
+  final String patchId;
+  final List<CodingInlineDiffHunk> hunks;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border.all(color: colors.subtleBorder),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 260),
+        child: SelectionArea(
+          child: ListView.separated(
+            shrinkWrap: true,
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            itemCount: hunks.length,
+            separatorBuilder: (_, _) =>
+                Divider(height: 1, color: colors.subtleBorder),
+            itemBuilder: (context, index) {
+              final hunk = hunks[index];
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SelectionContainer.disabled(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(6, 2, 2, 2),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '変更 ${index + 1}／${hunks.length}（${_hunkLineLabel(hunk)}）',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.labelSmall
+                                  ?.copyWith(color: colors.contentMuted),
+                            ),
+                          ),
+                          _StagedHunkActions(
+                            patchId: patchId,
+                            hunkIndex: hunk.index,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  for (final line in hunk.deletedLines)
+                    _PatchDiffLine(
+                      prefix: '-',
+                      text: line,
+                      background: colors.diffRemoveBackground,
+                      foreground: colors.diffRemoveForeground,
+                      selectable: false,
+                    ),
+                  for (final line in hunk.insertedLines)
+                    _PatchDiffLine(
+                      prefix: '+',
+                      text: line,
+                      background: colors.diffAddBackground,
+                      foreground: colors.diffAddForeground,
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// カード内の行色分け差分（Phase 1）。

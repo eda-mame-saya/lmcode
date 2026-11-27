@@ -51,6 +51,7 @@ import '../../domain/coding_task_evaluation.dart';
 import '../../domain/coding_terminal_shell.dart';
 import '../../domain/coding_ui_font_sizes.dart';
 import '../../domain/coding_unsaved_editor.dart';
+import '../../domain/coding_widget_wrapper.dart';
 import '../../domain/coding_workspace_kind.dart';
 import '../../domain/coding_workspace_search.dart';
 import '../../domain/entities/coding_assist_entities.dart';
@@ -85,6 +86,10 @@ part '../widget/coding_novel_keywords_pane.dart';
 
 class _AlignIndentIntent extends Intent {
   const _AlignIndentIntent();
+}
+
+class _WrapWidgetIntent extends Intent {
+  const _WrapWidgetIntent();
 }
 
 class _WorkspaceSearchIntent extends Intent {

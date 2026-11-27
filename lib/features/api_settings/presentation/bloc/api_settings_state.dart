@@ -1,5 +1,6 @@
 import 'package:equatable/equatable.dart';
 
+import '../../../../core/network/web_proxy_settings.dart';
 import '../../domain/entities/connection_settings.dart';
 import '../../domain/entities/local_llm_connection_settings.dart';
 import '../../domain/entities/strata_connection_settings.dart';
@@ -27,9 +28,19 @@ final class ApiSettingsState extends Equatable {
     this.modelFileMissing = false,
     this.strataCliPathResolved,
     this.strataRunConfigResolved,
+    this.webProxyPortText = '${WebProxySettings.defaultPort}',
+    this.webProxyHostError,
+    this.webProxyPortError,
+    this.webProxyAuthError,
+    this.isTestingWebProxy = false,
   });
 
   final ConnectionSettings settings;
+  final String webProxyPortText;
+  final String? webProxyHostError;
+  final String? webProxyPortError;
+  final String? webProxyAuthError;
+  final bool isTestingWebProxy;
   final bool isLoading;
   final bool isSaving;
   final String intervalText;
@@ -72,6 +83,12 @@ final class ApiSettingsState extends Equatable {
     bool? modelFileMissing,
     String? strataCliPathResolved,
     String? strataRunConfigResolved,
+    String? webProxyPortText,
+    String? webProxyHostError,
+    String? webProxyPortError,
+    String? webProxyAuthError,
+    bool? isTestingWebProxy,
+    bool clearWebProxyErrors = false,
     bool clearGeminiKeyError = false,
     bool clearGeminiModelError = false,
     bool clearLocalLlmHostError = false,
@@ -122,6 +139,17 @@ final class ApiSettingsState extends Equatable {
       strataRunConfigResolved: clearStrataRunConfigResolved
           ? null
           : (strataRunConfigResolved ?? this.strataRunConfigResolved),
+      webProxyPortText: webProxyPortText ?? this.webProxyPortText,
+      webProxyHostError: clearWebProxyErrors
+          ? null
+          : (webProxyHostError ?? this.webProxyHostError),
+      webProxyPortError: clearWebProxyErrors
+          ? null
+          : (webProxyPortError ?? this.webProxyPortError),
+      webProxyAuthError: clearWebProxyErrors
+          ? null
+          : (webProxyAuthError ?? this.webProxyAuthError),
+      isTestingWebProxy: isTestingWebProxy ?? this.isTestingWebProxy,
     );
   }
 
@@ -143,6 +171,12 @@ final class ApiSettingsState extends Equatable {
         settings.strata.modelId,
         settings.codingBackend,
         settings.dartSdkPath,
+        settings.webProxy,
+        webProxyPortText,
+        webProxyHostError,
+        webProxyPortError,
+        webProxyAuthError,
+        isTestingWebProxy,
         settings.provider,
         isLoading,
         isSaving,

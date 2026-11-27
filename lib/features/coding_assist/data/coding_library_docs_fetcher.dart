@@ -6,6 +6,7 @@ import 'package:archive/archive.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
+import '../../../core/network/web_http_client.dart';
 import '../domain/coding_library_docs.dart';
 import 'coding_dependency_version_resolver.dart';
 
@@ -15,7 +16,7 @@ final class CodingLibraryDocsFetcher {
     required this.workspaceRoot,
     http.Client? httpClient,
     this.maxChars = codingLibraryDocsMaxChars,
-  }) : _http = httpClient ?? http.Client(),
+  }) : _http = httpClient ?? createWebHttpClient(),
        _resolver = CodingDependencyVersionResolver(workspaceRoot);
 
   final String workspaceRoot;

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../../core/network/web_proxy_settings.dart';
 import '../../../../injection.dart';
 import '../../../../routes.dart';
 import '../../../../theme.dart';
@@ -50,6 +51,12 @@ class _ApiSettingsViewState extends State<_ApiSettingsView> {
   final _strataRunConfigController = TextEditingController();
   final _strataModelIdController = TextEditingController();
   final _dartSdkPathController = TextEditingController();
+  final _proxyHostController = TextEditingController();
+  final _proxyPortController = TextEditingController();
+  final _proxyUsernameController = TextEditingController();
+  final _proxyPasswordController = TextEditingController();
+  final _proxyBypassController = TextEditingController();
+  bool _proxyPasswordVisible = false;
   List<CustomLlmModel> _customModels = const [];
 
   List<CustomLlmModel> get _targetModels => [
@@ -81,6 +88,11 @@ class _ApiSettingsViewState extends State<_ApiSettingsView> {
     _strataRunConfigController.dispose();
     _strataModelIdController.dispose();
     _dartSdkPathController.dispose();
+    _proxyHostController.dispose();
+    _proxyPortController.dispose();
+    _proxyUsernameController.dispose();
+    _proxyPasswordController.dispose();
+    _proxyBypassController.dispose();
     super.dispose();
   }
 
@@ -96,6 +108,12 @@ class _ApiSettingsViewState extends State<_ApiSettingsView> {
     _strataRunConfigController.text = strata.runConfigPath;
     _strataModelIdController.text = strata.modelId;
     _dartSdkPathController.text = state.settings.dartSdkPath;
+    final proxy = state.settings.webProxy;
+    _proxyHostController.text = proxy.host;
+    _proxyPortController.text = state.webProxyPortText;
+    _proxyUsernameController.text = proxy.username;
+    _proxyPasswordController.text = proxy.password;
+    _proxyBypassController.text = proxy.bypass;
     _controllersHydrated = true;
   }
 
@@ -264,6 +282,10 @@ class _ApiSettingsViewState extends State<_ApiSettingsView> {
                                   const Divider(),
                                   const SizedBox(height: 24),
                                   _buildDartSdkSection(context, state),
+                                  const SizedBox(height: 24),
+                                  const Divider(),
+                                  const SizedBox(height: 24),
+                                  _buildWebProxySection(context, state),
                                   const SizedBox(height: 24),
                                   const Divider(),
                                   const SizedBox(height: 24),
@@ -757,6 +779,174 @@ class _ApiSettingsViewState extends State<_ApiSettingsView> {
               child: const Text('参照…'),
             ),
           ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildWebProxySection(BuildContext context, ApiSettingsState state) {
+    final textTheme = Theme.of(context).textTheme;
+    final colorScheme = Theme.of(context).colorScheme;
+    final proxy = state.settings.webProxy;
+    final bloc = context.read<ApiSettingsBloc>();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'Web 取得（プロキシ）',
+          style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'Agent の Web 参照（URL 取得・ライブラリ docs・コミュニティ検索・'
+          'レジストリ確認）で使うプロキシです。'
+          'llama-server／Strata など localhost への通信には使いません。',
+          style: textTheme.bodySmall?.copyWith(
+            color: colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 12),
+        InputDecorator(
+          decoration: const InputDecoration(
+            labelText: 'プロキシ方式',
+            border: OutlineInputBorder(),
+          ),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<WebProxyMode>(
+              value: proxy.mode,
+              isExpanded: true,
+              items: [
+                for (final mode in WebProxyMode.values)
+                  DropdownMenuItem(value: mode, child: Text(mode.label)),
+              ],
+              onChanged: (value) {
+                if (value == null) return;
+                bloc.add(ApiSettingsWebProxyModeChanged(value));
+              },
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          switch (proxy.mode) {
+            WebProxyMode.environment =>
+              '環境変数 HTTPS_PROXY／HTTP_PROXY／NO_PROXY を参照します。'
+                  'Finder／Dock から起動した macOS アプリには環境変数が渡らないため、'
+                  'プロキシが必要な場合は「手動で指定」を選んでください。',
+            WebProxyMode.direct => '環境変数があっても無視し、直接インターネットへ接続します。',
+            WebProxyMode.manual =>
+              'HTTP プロキシ（HTTPS は CONNECT 経由）を指定します。SOCKS／PAC には未対応です。',
+          },
+          style: textTheme.bodySmall?.copyWith(
+            color: colorScheme.onSurfaceVariant,
+          ),
+        ),
+        if (proxy.isManual) ...[
+          const SizedBox(height: 12),
+          TextField(
+            controller: _proxyHostController,
+            onChanged: (value) =>
+                bloc.add(ApiSettingsWebProxyHostChanged(value)),
+            decoration: InputDecoration(
+              labelText: 'プロキシのホスト *',
+              hintText: 'proxy.example.com',
+              helperText: 'http://host:port 形式で貼り付けても可（ホスト／ポートに分解）',
+              errorText: state.webProxyHostError,
+              border: const OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _proxyPortController,
+            keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            onChanged: (value) =>
+                bloc.add(ApiSettingsWebProxyPortChanged(value)),
+            decoration: InputDecoration(
+              labelText: 'ポート *',
+              hintText: '${WebProxySettings.defaultPort}',
+              errorText: state.webProxyPortError,
+              border: const OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _proxyUsernameController,
+            onChanged: (value) =>
+                bloc.add(ApiSettingsWebProxyUsernameChanged(value)),
+            decoration: InputDecoration(
+              labelText: 'ユーザー名（認証が必要な場合のみ）',
+              errorText: state.webProxyAuthError,
+              border: const OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _proxyPasswordController,
+            obscureText: !_proxyPasswordVisible,
+            enableSuggestions: false,
+            autocorrect: false,
+            onChanged: (value) =>
+                bloc.add(ApiSettingsWebProxyPasswordChanged(value)),
+            decoration: InputDecoration(
+              labelText: 'パスワード',
+              helperText: 'キーチェーン等のセキュアストレージに保存します',
+              border: const OutlineInputBorder(),
+              suffixIcon: IconButton(
+                tooltip: _proxyPasswordVisible ? '隠す' : '表示',
+                icon: Icon(
+                  _proxyPasswordVisible
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                ),
+                onPressed: () => setState(
+                  () => _proxyPasswordVisible = !_proxyPasswordVisible,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _proxyBypassController,
+            minLines: 1,
+            maxLines: 3,
+            onChanged: (value) =>
+                bloc.add(ApiSettingsWebProxyBypassChanged(value)),
+            decoration: const InputDecoration(
+              labelText: 'プロキシを経由しない宛先（任意）',
+              hintText: 'intranet.example.com, .corp.local',
+              helperText:
+                  'カンマ／空白区切り。ホスト名・.ドメイン接尾辞・IP（CIDR 不可）。'
+                  'localhost／127.0.0.1 は常に直接接続',
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ],
+        const SizedBox(height: 12),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            onPressed: state.isSaving || state.isTestingWebProxy
+                ? null
+                : () => bloc.add(const ApiSettingsWebProxyTestRequested()),
+            icon: state.isTestingWebProxy
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.network_check, size: 18),
+            label: const Text('プロキシ接続テスト'),
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '入力中の設定（未保存でも可）で https://example.com/ に接続して確認します。'
+          '保存後は llama-server を再起動せずに反映されます。',
+          style: textTheme.bodySmall?.copyWith(
+            color: colorScheme.onSurfaceVariant,
+          ),
         ),
       ],
     );

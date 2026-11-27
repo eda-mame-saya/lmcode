@@ -134,12 +134,13 @@ CodingDartDefinitionLocation? codingDartDefinitionLocation(Object? result) {
   );
 }
 
-/// 宣言範囲と、その直前の `///` コメントを抜粋する。長いときは切る。
+/// 宣言範囲と、その直前の `///` コメントを抜粋する。
+/// [maxLines] を指定したときだけ、その行数で切る（既定は全文）。
 CodingDartDefinitionSnippet? codingDartDefinitionSnippet({
   required String source,
   required CodingDartDefinitionLocation location,
   required String fileLabel,
-  int maxLines = 40,
+  int? maxLines,
 }) {
   final lines = source.split('\n');
   if (location.startLine < 0 || location.startLine >= lines.length) return null;
@@ -157,8 +158,9 @@ CodingDartDefinitionSnippet? codingDartDefinitionSnippet({
   var end = location.endLine;
   if (end < start) end = start;
   if (end >= lines.length) end = lines.length - 1;
-  final truncated = end - start + 1 > maxLines;
-  if (truncated) end = start + maxLines - 1;
+  final limit = maxLines;
+  final truncated = limit != null && end - start + 1 > limit;
+  if (truncated) end = start + limit - 1;
   final body = [
     ...lines.sublist(start, end + 1),
     if (truncated) '…',

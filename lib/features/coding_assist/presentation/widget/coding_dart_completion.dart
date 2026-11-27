@@ -10,6 +10,7 @@ import '../../data/coding_lsp_symbol_index.dart';
 import '../../data/dart_analysis_server_client.dart';
 import '../../data/dart_sdk_resolver.dart';
 import '../../domain/coding_dart_definition.dart';
+import '../../domain/coding_lsp_snippet.dart';
 
 /// 入力中補完が読む LSP。Dart と Swift で共有する。
 abstract class CodingLspCompletionSource {
@@ -76,7 +77,11 @@ class CodingDartLspController extends ChangeNotifier
 
     final client = DartAnalysisServerClient();
     try {
-      await client.start(executable: dartBin, workspaceRoot: root);
+      await client.start(
+        executable: dartBin,
+        workspaceRoot: root,
+        snippetSupport: true,
+      );
       if (_disposed) {
         await client.stop();
         return;
@@ -359,9 +364,28 @@ class CodingDartLspPromptsBuilder implements CodeAutocompletePromptsBuilder {
           // メンバ補完（. 直後）は prefix 空なので通す
           if (input.isNotEmpty) continue;
         }
+        // スニペットはキャレット位置を指定する（既定の「語末」にしない）。
+        // 確定時は input を置き換えたうえで、この位置へキャレットを置く。
+        final cursor = CodingLspSnippetParser.editorSafeCursor(
+          word,
+          item.insertText.isNotEmpty ? item.cursorOffset : null,
+        );
+        final custom = cursor == null
+            ? null
+            : CodeAutocompleteResult(
+                input: input,
+                word: word,
+                selection: TextSelection.collapsed(offset: cursor),
+              );
         final type = item.detail?.trim();
         if (type != null && type.isNotEmpty) {
-          prompts.add(CodeFieldPrompt(word: word, type: type));
+          prompts.add(
+            CodeFieldPrompt(word: word, type: type, customAutocomplete: custom),
+          );
+        } else if (custom != null) {
+          prompts.add(
+            CodeFieldPrompt(word: word, type: '', customAutocomplete: custom),
+          );
         } else {
           prompts.add(CodeKeywordPrompt(word: word));
         }

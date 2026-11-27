@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import '../../../../core/network/web_http_client.dart';
+import '../../../../core/network/web_proxy_settings.dart';
 import '../../../generative_ai/data/coding_llm_sidecar_coordinator.dart';
 import '../../../generative_ai/data/local_llm_client.dart';
 import '../../../generative_ai/data/local_llm_server_launcher.dart';
@@ -49,6 +51,13 @@ class ApiSettingsBloc extends Bloc<ApiSettingsEvent, ApiSettingsState> {
     on<ApiSettingsStrataCliPathChanged>(_onStrataCliPathChanged);
     on<ApiSettingsStrataRunConfigPathChanged>(_onStrataRunConfigPathChanged);
     on<ApiSettingsStrataModelIdChanged>(_onStrataModelIdChanged);
+    on<ApiSettingsWebProxyModeChanged>(_onWebProxyModeChanged);
+    on<ApiSettingsWebProxyHostChanged>(_onWebProxyHostChanged);
+    on<ApiSettingsWebProxyPortChanged>(_onWebProxyPortChanged);
+    on<ApiSettingsWebProxyUsernameChanged>(_onWebProxyUsernameChanged);
+    on<ApiSettingsWebProxyPasswordChanged>(_onWebProxyPasswordChanged);
+    on<ApiSettingsWebProxyBypassChanged>(_onWebProxyBypassChanged);
+    on<ApiSettingsWebProxyTestRequested>(_onWebProxyTestRequested);
     on<ApiSettingsSaveRequested>(_onSaveRequested);
     on<ApiSettingsConnectionTestRequested>(_onConnectionTestRequested);
     on<ApiSettingsSaveMessageConsumed>(_onSaveMessageConsumed);
@@ -90,6 +99,7 @@ class ApiSettingsBloc extends Bloc<ApiSettingsEvent, ApiSettingsState> {
         settings: settings,
         localLlmPortText: '${settings.localLlm.port}',
         strataPortText: '${settings.strata.port}',
+        webProxyPortText: '${settings.webProxy.port}',
         modelResolvedPath: modelPath,
         clearModelResolvedPath: modelPath == null,
         modelFileMissing: settings.localLlm.enabled &&
@@ -351,6 +361,163 @@ class ApiSettingsBloc extends Bloc<ApiSettingsEvent, ApiSettingsState> {
     );
   }
 
+  void _onWebProxyModeChanged(
+    ApiSettingsWebProxyModeChanged event,
+    Emitter<ApiSettingsState> emit,
+  ) {
+    emit(
+      state.copyWith(
+        settings: state.settings.copyWith(
+          webProxy: state.settings.webProxy.copyWith(mode: event.mode),
+        ),
+        clearWebProxyErrors: true,
+      ),
+    );
+  }
+
+  void _onWebProxyHostChanged(
+    ApiSettingsWebProxyHostChanged event,
+    Emitter<ApiSettingsState> emit,
+  ) {
+    emit(
+      state.copyWith(
+        settings: state.settings.copyWith(
+          webProxy: state.settings.webProxy.copyWith(host: event.value),
+        ),
+        clearWebProxyErrors: true,
+      ),
+    );
+  }
+
+  void _onWebProxyPortChanged(
+    ApiSettingsWebProxyPortChanged event,
+    Emitter<ApiSettingsState> emit,
+  ) {
+    final port = LocalEndpoint.parsePort(event.value);
+    emit(
+      state.copyWith(
+        webProxyPortText: event.value,
+        settings: port == null
+            ? state.settings
+            : state.settings.copyWith(
+                webProxy: state.settings.webProxy.copyWith(port: port),
+              ),
+        clearWebProxyErrors: true,
+      ),
+    );
+  }
+
+  void _onWebProxyUsernameChanged(
+    ApiSettingsWebProxyUsernameChanged event,
+    Emitter<ApiSettingsState> emit,
+  ) {
+    emit(
+      state.copyWith(
+        settings: state.settings.copyWith(
+          webProxy: state.settings.webProxy.copyWith(username: event.value),
+        ),
+        clearWebProxyErrors: true,
+      ),
+    );
+  }
+
+  void _onWebProxyPasswordChanged(
+    ApiSettingsWebProxyPasswordChanged event,
+    Emitter<ApiSettingsState> emit,
+  ) {
+    emit(
+      state.copyWith(
+        settings: state.settings.copyWith(
+          webProxy: state.settings.webProxy.copyWith(password: event.value),
+        ),
+        clearWebProxyErrors: true,
+      ),
+    );
+  }
+
+  void _onWebProxyBypassChanged(
+    ApiSettingsWebProxyBypassChanged event,
+    Emitter<ApiSettingsState> emit,
+  ) {
+    emit(
+      state.copyWith(
+        settings: state.settings.copyWith(
+          webProxy: state.settings.webProxy.copyWith(bypass: event.value),
+        ),
+      ),
+    );
+  }
+
+  /// 画面の入力値を検証・正規化した [WebProxySettings]。
+  /// 手動指定で不正なら [error] を返す。
+  ({
+    WebProxySettings proxy,
+    String? hostError,
+    String? portError,
+    String? authError,
+  }) _resolveWebProxy() {
+    final raw = state.settings.webProxy;
+    final host = WebProxySettings.normalizeHost(raw.host);
+    final pastedPort = WebProxySettings.portFromHostInput(raw.host);
+    final typedPort = LocalEndpoint.parsePort(state.webProxyPortText);
+    final port = pastedPort ?? typedPort ?? raw.port;
+
+    String? hostError;
+    String? portError;
+    String? authError;
+    if (raw.isManual) {
+      if (host.isEmpty) hostError = '手動指定ではプロキシのホストが必要です';
+      if (pastedPort == null && typedPort == null) {
+        portError = '1〜65535 のポートを入力してください';
+      }
+      if (!WebProxySettings.credentialsAreSafe(
+        raw.username.trim(),
+        raw.password,
+      )) {
+        authError = 'ユーザー名／パスワードに「@」・空白、ユーザー名に「:」は使えません';
+      }
+    }
+    return (
+      proxy: raw.copyWith(
+        host: host,
+        port: port,
+        username: raw.username.trim(),
+        bypass: raw.bypass.trim(),
+      ),
+      hostError: hostError,
+      portError: portError,
+      authError: authError,
+    );
+  }
+
+  Future<void> _onWebProxyTestRequested(
+    ApiSettingsWebProxyTestRequested event,
+    Emitter<ApiSettingsState> emit,
+  ) async {
+    final resolved = _resolveWebProxy();
+    if (resolved.hostError != null ||
+        resolved.portError != null ||
+        resolved.authError != null) {
+      emit(
+        state.copyWith(
+          webProxyHostError: resolved.hostError,
+          webProxyPortError: resolved.portError,
+          webProxyAuthError: resolved.authError,
+        ),
+      );
+      return;
+    }
+    emit(state.copyWith(isTestingWebProxy: true, clearWebProxyErrors: true));
+    final result = await testWebProxy(resolved.proxy);
+    emit(
+      state.copyWith(
+        isTestingWebProxy: false,
+        infoMessage:
+            'プロキシ接続テスト: ${result.ok ? 'OK' : '失敗'}（${result.message}）',
+      ),
+    );
+  }
+
   Future<void> _onSaveRequested(
     ApiSettingsSaveRequested event,
     Emitter<ApiSettingsState> emit,
@@ -405,9 +572,19 @@ class ApiSettingsBloc extends Bloc<ApiSettingsEvent, ApiSettingsState> {
       hasError = true;
     }
 
+    final webProxy = _resolveWebProxy();
+    if (webProxy.hostError != null ||
+        webProxy.portError != null ||
+        webProxy.authError != null) {
+      hasError = true;
+    }
+
     if (hasError) {
       emit(
         state.copyWith(
+          webProxyHostError: webProxy.hostError,
+          webProxyPortError: webProxy.portError,
+          webProxyAuthError: webProxy.authError,
           localLlmHostError: localHostError,
           localLlmPortError: localPortError,
           strataHostError: strataHostError,
@@ -440,6 +617,7 @@ class ApiSettingsBloc extends Bloc<ApiSettingsEvent, ApiSettingsState> {
       codingBackend: state.settings.codingBackend,
       provider: provider,
       dartSdkPath: state.settings.dartSdkPath.trim(),
+      webProxy: webProxy.proxy,
     );
 
     try {
@@ -498,6 +676,8 @@ class ApiSettingsBloc extends Bloc<ApiSettingsEvent, ApiSettingsState> {
         settings: toSave,
         localLlmPortText: '${toSave.localLlm.port}',
         strataPortText: '${toSave.strata.port}',
+        webProxyPortText: '${toSave.webProxy.port}',
+        clearWebProxyErrors: true,
         saveSucceeded: true,
         clearGeminiKeyError: true,
         clearGeminiModelError: true,

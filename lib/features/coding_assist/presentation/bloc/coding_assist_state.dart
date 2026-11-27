@@ -544,7 +544,10 @@ final class CodingAssistState extends Equatable {
           '${p.id}:${p.status.name}:${p.errorMessage ?? ''}:'
           '${p.stagedHighlightStart ?? ''}-${p.stagedHighlightEnd ?? ''}:'
           '${p.stagedBeforeContent?.length ?? 0}:'
-          '${p.stagedAfterContent?.length ?? 0}',
+          '${p.stagedAfterContent?.length ?? 0}:'
+          '${p.stagedBeforeContent?.hashCode ?? 0}:'
+          '${p.stagedAfterContent?.hashCode ?? 0}:'
+          '${p.stagedKeptHunks}',
     ),
     attachedSelection?.relativePath,
     attachedSelection?.startLine,

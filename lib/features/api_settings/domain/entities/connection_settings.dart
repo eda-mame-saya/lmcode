@@ -1,3 +1,4 @@
+import '../../../../core/network/web_proxy_settings.dart';
 import 'ami_voice_engine.dart';
 import 'coding_llm_backend.dart';
 import 'generative_ai_provider.dart';
@@ -129,9 +130,13 @@ class ConnectionSettings {
     this.codingBackend = CodingLlmBackend.llamaCpp,
     this.provider = GenerativeAiProvider.localLlm,
     this.dartSdkPath = '',
+    this.webProxy = const WebProxySettings(),
   });
 
   final LocalLlmConnectionSettings localLlm;
+
+  /// Agent の Web 取得（fetch_url 等）用プロキシ（S11 §4.7）。
+  final WebProxySettings webProxy;
 
   /// Strata（既定ポート 8090）。llama（8080）と共存可。
   final StrataConnectionSettings strata;
@@ -167,6 +172,7 @@ class ConnectionSettings {
     CodingLlmBackend? codingBackend,
     GenerativeAiProvider? provider,
     String? dartSdkPath,
+    WebProxySettings? webProxy,
   }) {
     return ConnectionSettings(
       localLlm: localLlm ?? this.localLlm,
@@ -174,6 +180,7 @@ class ConnectionSettings {
       codingBackend: codingBackend ?? this.codingBackend,
       provider: provider ?? this.provider,
       dartSdkPath: dartSdkPath ?? this.dartSdkPath,
+      webProxy: webProxy ?? this.webProxy,
     );
   }
 }

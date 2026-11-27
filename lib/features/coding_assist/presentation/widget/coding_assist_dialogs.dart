@@ -15,6 +15,11 @@ const List<({String keys, String description})> codingAssistShortcutHelp = [
     description:
         '整形。コードはインデント整列。小説WSの.txtは地の文とセリフのあいだに空行＋字下げ揃え',
   ),
+  (
+    keys: '⌘. または Ctrl+.',
+    description:
+        'Widget をラップ（Dart）。選択範囲、なければキャレット位置の Widget を、リストから選んだ Widget で包む（閉じ括弧も付く）',
+  ),
   (keys: '⌘⇧F または Ctrl+⇧F', description: 'フォルダ内文言検索（選択中ならその語で検索まで実行）'),
   (
     keys: '⌘クリック または Ctrl+クリック',
@@ -330,6 +335,83 @@ class _AutoSleepDialogState extends State<_AutoSleepDialog> {
           child: const Text('閉じる'),
         ),
         FilledButton(onPressed: _save, child: const Text('保存')),
+      ],
+    );
+  }
+}
+
+/// ⌘. / Ctrl+. : ラップする Widget をドロップリストから選ぶ。
+class _WrapWidgetDialog extends StatefulWidget {
+  const _WrapWidgetDialog({required this.preview});
+
+  /// ラップ対象のソース（確認表示用）。
+  final String preview;
+
+  @override
+  State<_WrapWidgetDialog> createState() => _WrapWidgetDialogState();
+}
+
+class _WrapWidgetDialogState extends State<_WrapWidgetDialog> {
+  CodingWidgetWrapSpec _selected = CodingWidgetWrapper.specs.first;
+
+  void _submit() => Navigator.of(context).pop(_selected);
+
+  @override
+  Widget build(BuildContext context) {
+    final lines = widget.preview.split('\n');
+    final previewText = lines.length <= 4
+        ? widget.preview
+        : '${lines.take(4).join('\n')}\n…（全 ${lines.length} 行）';
+    return AlertDialog(
+      title: const Text('Widget でラップ'),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                border: Border.all(color: Theme.of(context).dividerColor),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Text(
+                previewText,
+                maxLines: 5,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+              ),
+            ),
+            const SizedBox(height: 12),
+            DropdownMenu<CodingWidgetWrapSpec>(
+              width: 420,
+              label: const Text('ラップする Widget'),
+              initialSelection: _selected,
+              requestFocusOnTap: true,
+              enableFilter: true,
+              menuHeight: 320,
+              dropdownMenuEntries: [
+                for (final spec in CodingWidgetWrapper.specs)
+                  DropdownMenuEntry<CodingWidgetWrapSpec>(
+                    value: spec,
+                    label: spec.name,
+                  ),
+              ],
+              onSelected: (spec) {
+                if (spec != null) setState(() => _selected = spec);
+              },
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('キャンセル'),
+        ),
+        FilledButton(onPressed: _submit, child: const Text('挿入')),
       ],
     );
   }

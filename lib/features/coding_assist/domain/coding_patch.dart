@@ -31,6 +31,7 @@ final class CodingProposedPatch {
     this.stagedAfterContent,
     this.stagedHighlightStart,
     this.stagedHighlightEnd,
+    this.stagedKeptHunks = 0,
   });
 
   final String id;
@@ -66,6 +67,9 @@ final class CodingProposedPatch {
   /// [stagedHighlightStart] の終了行（1-based、両端含む）。
   final int? stagedHighlightEnd;
 
+  /// staged 中に hunk 単位で Keep 済みの数（全 Undo 後に applied へ戻すか判定）。
+  final int stagedKeptHunks;
+
   bool get isStaged => status == CodingPatchStatus.staged;
 
   CodingProposedPatch copyWith({
@@ -83,6 +87,8 @@ final class CodingProposedPatch {
     String? stagedAfterContent,
     int? stagedHighlightStart,
     int? stagedHighlightEnd,
+    int? stagedKeptHunks,
+    bool clearStagedHighlight = false,
     bool clearStaged = false,
   }) {
     return CodingProposedPatch(
@@ -109,12 +115,15 @@ final class CodingProposedPatch {
       stagedAfterContent: clearStaged
           ? null
           : (stagedAfterContent ?? this.stagedAfterContent),
-      stagedHighlightStart: clearStaged
+      stagedHighlightStart: (clearStaged || clearStagedHighlight)
           ? null
           : (stagedHighlightStart ?? this.stagedHighlightStart),
-      stagedHighlightEnd: clearStaged
+      stagedHighlightEnd: (clearStaged || clearStagedHighlight)
           ? null
           : (stagedHighlightEnd ?? this.stagedHighlightEnd),
+      stagedKeptHunks: clearStaged
+          ? 0
+          : (stagedKeptHunks ?? this.stagedKeptHunks),
     );
   }
 
@@ -135,6 +144,7 @@ final class CodingProposedPatch {
     if (stagedHighlightStart != null)
       'stagedHighlightStart': stagedHighlightStart,
     if (stagedHighlightEnd != null) 'stagedHighlightEnd': stagedHighlightEnd,
+    if (stagedKeptHunks > 0) 'stagedKeptHunks': stagedKeptHunks,
     if (errorMessage != null) 'errorMessage': errorMessage,
   };
 
@@ -186,6 +196,7 @@ final class CodingProposedPatch {
       stagedAfterContent: after is String ? after : null,
       stagedHighlightStart: highlightOk ? highlightStart : null,
       stagedHighlightEnd: highlightOk ? highlightEnd : null,
+      stagedKeptHunks: positiveInt(json['stagedKeptHunks']) ?? 0,
     );
   }
 }

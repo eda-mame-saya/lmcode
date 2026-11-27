@@ -1147,6 +1147,92 @@ class _CodeEditorHostState extends State<_CodeEditorHost> {
     }
   }
 
+  /// ⌘. / Ctrl+.: 選択範囲（なければキャレット位置の Widget）を別の Widget で包む。
+  Future<void> _wrapWidget() async {
+    final path = widget.activeTabPath;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    void notify(String message) =>
+        messenger?.showSnackBar(SnackBar(content: Text(message)));
+
+    if (path == null || p.extension(path).toLowerCase() != '.dart') {
+      notify('Widget のラップは Dart ファイルで使えます');
+      return;
+    }
+    final controller = widget.controller;
+    final text = controller.text.replaceAll('\r\n', '\n');
+    final lines = text.split('\n');
+    if (lines.length != controller.codeLines.length) {
+      notify('折りたたみを展開してからラップしてください');
+      return;
+    }
+    int offsetOf(int line, int col) {
+      var o = 0;
+      for (var i = 0; i < line && i < lines.length; i++) {
+        o += lines[i].length + 1;
+      }
+      return o + col;
+    }
+
+    final sel = controller.selection;
+    final base = offsetOf(sel.baseIndex, sel.baseOffset);
+    final extent = offsetOf(sel.extentIndex, sel.extentOffset);
+    final range = sel.isCollapsed
+        ? CodingWidgetWrapper.findWidgetAt(text, extent)
+        : CodingWidgetWrapper.trimSelection(text, base, extent);
+    if (range == null) {
+      notify(
+        sel.isCollapsed
+            ? 'キャレット位置に Widget が見つかりません。ラップする範囲を選択してください'
+            : '選択範囲が空です',
+      );
+      return;
+    }
+
+    final spec = await showDialog<CodingWidgetWrapSpec>(
+      context: context,
+      builder: (_) => _WrapWidgetDialog(
+        preview: text.substring(range.start, range.end),
+      ),
+    );
+    if (spec == null || !mounted) return;
+    // ダイアログ表示中に本文が変わっていたら中止（範囲がずれるため）。
+    if (controller.text.replaceAll('\r\n', '\n') != text) return;
+
+    int lineOf(int offset) {
+      var o = 0;
+      for (var i = 0; i < lines.length; i++) {
+        final next = o + lines[i].length + 1;
+        if (offset < next) return i;
+        o = next;
+      }
+      return lines.length - 1;
+    }
+
+    CodeLineSelection selectionOf(int start, int end) {
+      final sl = lineOf(start);
+      final el = lineOf(end);
+      return CodeLineSelection(
+        baseIndex: sl,
+        baseOffset: start - offsetOf(sl, 0),
+        extentIndex: el,
+        extentOffset: end - offsetOf(el, 0),
+      );
+    }
+
+    final indentSize = context.read<CodingAssistBloc>().state.indentSize;
+    final wrapped = CodingWidgetWrapper.wrap(
+      source: text.substring(range.start, range.end),
+      spec: spec,
+      baseIndent: CodingWidgetWrapper.lineIndentAt(text, range.start),
+      unit: ' ' * (indentSize == 2 ? 2 : 4),
+    );
+    controller.replaceSelection(
+      wrapped,
+      selectionOf(range.start, range.end),
+    );
+    widget.onChanged(controller.text);
+  }
+
   void _applyNovelNewLine(CodingNovelSettings settings) {
     // 変換中は _NovelNewLineAction.consumesKey が false になり IME へ渡るが、
     // 万一 invoke された場合も改行しない。
@@ -1445,6 +1531,10 @@ class _CodeEditorHostState extends State<_CodeEditorHost> {
               _AlignIndentIntent(),
           SingleActivator(LogicalKeyboardKey.keyL, control: true, alt: true):
               _AlignIndentIntent(),
+          SingleActivator(LogicalKeyboardKey.period, meta: true):
+              _WrapWidgetIntent(),
+          SingleActivator(LogicalKeyboardKey.period, control: true):
+              _WrapWidgetIntent(),
           SingleActivator(LogicalKeyboardKey.keyF, meta: true, shift: true):
               _WorkspaceSearchIntent(),
           SingleActivator(LogicalKeyboardKey.keyF, control: true, shift: true):
@@ -1463,6 +1553,12 @@ class _CodeEditorHostState extends State<_CodeEditorHost> {
             _AlignIndentIntent: CallbackAction<_AlignIndentIntent>(
               onInvoke: (_) {
                 widget.onAlignIndent();
+                return null;
+              },
+            ),
+            _WrapWidgetIntent: CallbackAction<_WrapWidgetIntent>(
+              onInvoke: (_) {
+                _wrapWidget();
                 return null;
               },
             ),
@@ -1650,10 +1746,19 @@ class _StagedPatchReviewBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final before = patch.stagedBeforeContent;
+    final after = patch.stagedAfterContent;
+    final hunkCount = before != null && after != null
+        ? CodingInlineDiff.hunks(
+            beforeContent: before,
+            afterContent: after,
+          ).length
+        : 0;
     final range = patch.stagedHighlightStart != null &&
             patch.stagedHighlightEnd != null
         ? '（${patch.stagedHighlightStart}-${patch.stagedHighlightEnd} 行）'
         : '';
+    final multi = hunkCount > 1;
     return Material(
       color: scheme.tertiaryContainer,
       child: Padding(
@@ -1668,7 +1773,9 @@ class _StagedPatchReviewBanner extends StatelessWidget {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                'エディタ内に新旧差分を表示中$range。Keep で確定、Undo で戻す',
+                multi
+                    ? 'エディタ内に新旧差分を表示中（変更 $hunkCount 箇所）。箇所ごとに Keep／Undo、または一括で操作'
+                    : 'エディタ内に新旧差分を表示中$range。Keep で確定、Undo で戻す',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: scheme.onTertiaryContainer,
                 ),
@@ -1678,20 +1785,77 @@ class _StagedPatchReviewBanner extends StatelessWidget {
               onPressed: () => context.read<CodingAssistBloc>().add(
                 CodingAssistKeepStagedPatchRequested(patch.id),
               ),
-              child: const Text('Keep'),
+              child: Text(multi ? 'すべて Keep' : 'Keep'),
             ),
             const SizedBox(width: 8),
             OutlinedButton(
               onPressed: () => context.read<CodingAssistBloc>().add(
                 CodingAssistUndoStagedPatchRequested(patch.id),
               ),
-              child: const Text('Undo'),
+              child: Text(multi ? 'すべて Undo' : 'Undo'),
             ),
           ],
         ),
       ),
     );
   }
+}
+
+/// 変更塊（hunk）ごとの小さな Keep／Undo ボタン。エディタ差分とカードで共用。
+class _StagedHunkActions extends StatelessWidget {
+  const _StagedHunkActions({required this.patchId, required this.hunkIndex});
+
+  final String patchId;
+  final int hunkIndex;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = TextButton.styleFrom(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      minimumSize: const Size(0, 20),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      visualDensity: VisualDensity.compact,
+      textStyle: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        TextButton(
+          style: style,
+          onPressed: () => context.read<CodingAssistBloc>().add(
+            CodingAssistKeepStagedHunkRequested(patchId, hunkIndex),
+          ),
+          child: const Text('Keep'),
+        ),
+        TextButton(
+          style: style.copyWith(
+            foregroundColor: WidgetStatePropertyAll(
+              Theme.of(context).colorScheme.error,
+            ),
+          ),
+          onPressed: () => context.read<CodingAssistBloc>().add(
+            CodingAssistUndoStagedHunkRequested(patchId, hunkIndex),
+          ),
+          child: const Text('Undo'),
+        ),
+      ],
+    );
+  }
+}
+
+String _hunkLineLabel(CodingInlineDiffHunk h) {
+  if (h.insertedLines.isEmpty) return '${h.beforeStart}-${h.beforeEnd} 行を削除';
+  if (h.afterStart == h.afterEnd) return '${h.afterStart} 行目';
+  return '${h.afterStart}-${h.afterEnd} 行目';
+}
+
+/// 差分表示の1行分。変更塊の先頭には Keep／Undo の見出し行が入る。
+class _InlineDiffRow {
+  const _InlineDiffRow.line(this.line) : hunk = null;
+  const _InlineDiffRow.header(this.hunk) : line = null;
+
+  final CodingInlineDiffLine? line;
+  final CodingInlineDiffHunk? hunk;
 }
 
 /// staged 中は CodeEditor の代わりに赤／緑の行差分を見せる。
@@ -1710,8 +1874,11 @@ class _StagedInlineDiffView extends StatefulWidget {
 }
 
 class _StagedInlineDiffViewState extends State<_StagedInlineDiffView> {
+  static const double _rowExtent = 22;
+
   final _scroll = ScrollController();
-  List<CodingInlineDiffLine> _lines = const [];
+  List<_InlineDiffRow> _rows = const [];
+  int _hunkCount = 0;
   int? _firstChange;
 
   @override
@@ -1728,8 +1895,12 @@ class _StagedInlineDiffViewState extends State<_StagedInlineDiffView> {
         oldWidget.patch.stagedBeforeContent !=
             widget.patch.stagedBeforeContent ||
         oldWidget.patch.stagedAfterContent != widget.patch.stagedAfterContent) {
+      final sameFile = oldWidget.patch.id == widget.patch.id;
       _rebuild();
-      WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToChange());
+      // hunk を1つ解決した直後はスクロール位置を保つ
+      if (!sameFile) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToChange());
+      }
     }
   }
 
@@ -1738,16 +1909,29 @@ class _StagedInlineDiffViewState extends State<_StagedInlineDiffView> {
       beforeContent: widget.patch.stagedBeforeContent ?? '',
       afterContent: widget.patch.stagedAfterContent ?? '',
     );
+    final hunks = CodingInlineDiff.hunksFromLines(full);
+    _hunkCount = hunks.length;
     // 一致行を畳み、削除／追加が画面先頭付近で必ず見えるようにする。
-    _lines = CodingInlineDiff.collapseUnchanged(full, contextLines: 3);
-    _firstChange = CodingInlineDiff.firstChangeIndex(_lines);
+    final collapsed = CodingInlineDiff.collapseUnchanged(full, contextLines: 3);
+    final rows = <_InlineDiffRow>[];
+    int? lastHunk;
+    for (final line in collapsed) {
+      final h = line.hunkIndex;
+      if (h != null && h != lastHunk) {
+        rows.add(_InlineDiffRow.header(hunks[h]));
+      }
+      lastHunk = h;
+      rows.add(_InlineDiffRow.line(line));
+    }
+    _rows = rows;
+    _firstChange = rows.indexWhere((r) => r.hunk != null);
+    if (_firstChange == -1) _firstChange = null;
   }
 
   void _jumpToChange() {
     final index = _firstChange;
     if (index == null || !_scroll.hasClients) return;
-    const lineExtent = 22.0;
-    final target = (index * lineExtent) - 80;
+    final target = (index * _rowExtent) - 80;
     _scroll.jumpTo(target.clamp(0.0, _scroll.position.maxScrollExtent));
   }
 
@@ -1760,95 +1944,138 @@ class _StagedInlineDiffViewState extends State<_StagedInlineDiffView> {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    final gutterW = _gutterWidth(_lines.length);
+    final gutterW = _gutterWidth(_rows.length);
     return ColoredBox(
       color: colors.editorBackground,
       child: ListView.builder(
         controller: _scroll,
         padding: const EdgeInsets.symmetric(vertical: 8),
-        itemExtent: 22,
-        itemCount: _lines.length,
+        itemExtent: _rowExtent,
+        itemCount: _rows.length,
         itemBuilder: (context, index) {
-          final line = _lines[index];
-          final Color? bg;
-          final Color fg;
-          final String mark;
-          final decoration = line.op == CodingInlineDiffOp.delete
-              ? TextDecoration.lineThrough
-              : null;
-          switch (line.op) {
-            case CodingInlineDiffOp.delete:
-              bg = colors.diffRemoveBackground;
-              fg = colors.diffRemoveForeground;
-              mark = '-';
-            case CodingInlineDiffOp.insert:
-              bg = colors.diffAddBackground;
-              fg = colors.diffAddForeground;
-              mark = '+';
-            case CodingInlineDiffOp.equal:
-              bg = null;
-              fg = colors.contentForeground;
-              mark = ' ';
+          final row = _rows[index];
+          final hunk = row.hunk;
+          if (hunk != null) {
+            return _buildHunkHeader(context, hunk, colors);
           }
-          final lineNo = switch (line.op) {
-            CodingInlineDiffOp.delete => line.beforeLine,
-            CodingInlineDiffOp.insert => line.afterLine,
-            CodingInlineDiffOp.equal => line.afterLine ?? line.beforeLine,
-          };
-          return ColoredBox(
-            color: bg ?? colors.editorBackground,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                SizedBox(
-                  width: gutterW,
-                  child: ColoredBox(
-                    color: colors.editorGutterBackground,
-                    child: Text(
-                      lineNo?.toString() ?? '',
-                      textAlign: TextAlign.right,
-                      style: TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: widget.fontSize - 1,
-                        height: 1.2,
-                        color: colors.contentMuted,
-                      ),
-                    ),
-                  ),
-                ),
-                SizedBox(
-                  width: 18,
-                  child: Text(
-                    mark,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: widget.fontSize,
-                      height: 1.2,
-                      fontWeight: FontWeight.w700,
-                      color: fg,
-                    ),
-                  ),
-                ),
-                Expanded(
-                  child: Text(
-                    line.text,
-                    maxLines: 1,
-                    softWrap: false,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: widget.fontSize,
-                      height: 1.2,
-                      color: fg,
-                      decoration: decoration,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          );
+          return _buildLine(row.line!, colors, gutterW);
         },
+      ),
+    );
+  }
+
+  Widget _buildHunkHeader(
+    BuildContext context,
+    CodingInlineDiffHunk hunk,
+    AppColors colors,
+  ) {
+    return ColoredBox(
+      color: colors.editorGutterBackground,
+      child: Row(
+        children: [
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '変更 ${hunk.index + 1}／$_hunkCount（${_hunkLineLabel(hunk)}）',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: widget.fontSize - 1,
+                color: colors.contentMuted,
+              ),
+            ),
+          ),
+          _StagedHunkActions(
+            patchId: widget.patch.id,
+            hunkIndex: hunk.index,
+          ),
+          const SizedBox(width: 8),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLine(
+    CodingInlineDiffLine line,
+    AppColors colors,
+    double gutterW,
+  ) {
+    final Color? bg;
+    final Color fg;
+    final String mark;
+    final decoration = line.op == CodingInlineDiffOp.delete
+        ? TextDecoration.lineThrough
+        : null;
+    switch (line.op) {
+      case CodingInlineDiffOp.delete:
+        bg = colors.diffRemoveBackground;
+        fg = colors.diffRemoveForeground;
+        mark = '-';
+      case CodingInlineDiffOp.insert:
+        bg = colors.diffAddBackground;
+        fg = colors.diffAddForeground;
+        mark = '+';
+      case CodingInlineDiffOp.equal:
+        bg = null;
+        fg = colors.contentForeground;
+        mark = ' ';
+    }
+    final lineNo = switch (line.op) {
+      CodingInlineDiffOp.delete => line.beforeLine,
+      CodingInlineDiffOp.insert => line.afterLine,
+      CodingInlineDiffOp.equal => line.afterLine ?? line.beforeLine,
+    };
+    return ColoredBox(
+      color: bg ?? colors.editorBackground,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          SizedBox(
+            width: gutterW,
+            child: ColoredBox(
+              color: colors.editorGutterBackground,
+              child: Text(
+                lineNo?.toString() ?? '',
+                textAlign: TextAlign.right,
+                style: TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: widget.fontSize - 1,
+                  height: 1.2,
+                  color: colors.contentMuted,
+                ),
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 18,
+            child: Text(
+              mark,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontFamily: 'monospace',
+                fontSize: widget.fontSize,
+                height: 1.2,
+                fontWeight: FontWeight.w700,
+                color: fg,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              line.text,
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: 'monospace',
+                fontSize: widget.fontSize,
+                height: 1.2,
+                color: fg,
+                decoration: decoration,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

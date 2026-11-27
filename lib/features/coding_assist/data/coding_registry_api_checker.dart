@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
+import '../../../core/network/web_http_client.dart';
 import '../domain/coding_registry_api.dart';
 import 'coding_dependency_version_resolver.dart';
 
@@ -14,7 +15,7 @@ final class CodingRegistryApiChecker {
     http.Client? httpClient,
     this.maxFiles = 40,
     this.maxFileChars = 12000,
-  }) : _http = httpClient ?? http.Client(),
+  }) : _http = httpClient ?? createWebHttpClient(),
        _resolver = CodingDependencyVersionResolver(workspaceRoot);
 
   final String workspaceRoot;

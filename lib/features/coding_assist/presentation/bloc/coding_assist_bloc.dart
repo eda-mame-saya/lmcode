@@ -32,6 +32,7 @@ import '../../domain/coding_error_log_organize.dart';
 import '../../domain/coding_fail_driven_web.dart';
 import '../../domain/coding_failure_memory.dart';
 import '../../domain/coding_generation_repeat.dart';
+import '../../domain/coding_inline_diff.dart';
 import '../../domain/coding_local_rag.dart';
 import '../../domain/coding_registry_api.dart';
 import '../../domain/coding_tool_loop_guard.dart';
@@ -110,6 +111,22 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     on<CodingAssistMarkPatchAppliedRequested>(_onMarkPatchApplied);
     on<CodingAssistKeepStagedPatchRequested>(_onKeepStagedPatch);
     on<CodingAssistUndoStagedPatchRequested>(_onUndoStagedPatch);
+    on<CodingAssistKeepStagedHunkRequested>(
+      (event, emit) => _onResolveStagedHunk(
+        event.patchId,
+        event.hunkIndex,
+        keep: true,
+        emit: emit,
+      ),
+    );
+    on<CodingAssistUndoStagedHunkRequested>(
+      (event, emit) => _onResolveStagedHunk(
+        event.patchId,
+        event.hunkIndex,
+        keep: false,
+        emit: emit,
+      ),
+    );
     on<CodingAssistReproposePatchRequested>(_onReproposePatch);
     on<CodingAssistAddFileConflictChoiceRequested>(_onAddFileConflictChoice);
     on<CodingAssistNewThreadRequested>(_onNewThread);
@@ -224,6 +241,12 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
 
   /// 生成中に溜めた再提案対象（ターン終了後にまとめて実行）。
   final List<CodingProposedPatch> _queuedRepropose = <CodingProposedPatch>[];
+
+  /// 手動適用モードで、カード出現時の事前チェックを済ませたパッチ ID。
+  final Set<String> _prechecked = <String>{};
+
+  /// 事前チェック NG で自動再提案したパス。1回だけにするため、人の送信まで保持。
+  final Set<String> _precheckRetriedPaths = <String>{};
 
   /// 画面の言語サーバ。未起動なら null のまま（grep 等だけ）。
   CodingSymbolIndex? _symbolIndex;
@@ -1726,6 +1749,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     _armFlutterVerifyIfMarked(text);
     _armDocumentOnlyTurn(actions: fixedPrompts, text: text);
     _reproposedCounts.clear();
+    _precheckRetriedPaths.clear();
     _queuedRepropose.clear();
     await _runAgentTurn(
       emit,
@@ -1800,6 +1824,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       ),
     );
     _reproposedCounts.clear();
+    _precheckRetriedPaths.clear();
     _queuedRepropose.clear();
     await _runAgentTurn(
       emit,
@@ -1858,6 +1883,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     final text = parts.join('\n\n');
     _resetFlutterVerifyCycle();
     _reproposedCounts.clear();
+    _precheckRetriedPaths.clear();
     _queuedRepropose.clear();
     await _runAgentTurn(
       emit,
@@ -1879,6 +1905,8 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     if (patch == null) return;
     // 手動再提案はガードを解除して再実行可
     _reproposedCounts.remove(patch.relativePath.replaceAll('\\', '/'));
+    // 人が再提案した結果は、事前チェックで重ねて自動再提案しない。
+    _precheckRetriedPaths.add(patch.relativePath.replaceAll('\\', '/'));
     await _startReproposeFromCurrent(emit, [patch]);
   }
 
@@ -4638,6 +4666,7 @@ $avoid$guidance
   Future<void> _maybeAutoApplyPendingPatches(
     Emitter<CodingAssistState> emit,
   ) async {
+    bool autoApply;
     try {
       final settings = await _getConnectionSettings();
       final llm = settings.localLlm;
@@ -4648,9 +4677,14 @@ $avoid$guidance
           codingBackend: settings.codingBackend,
         ),
       );
-      if (!llm.codingAutoApplyPatches) return;
+      autoApply = llm.codingAutoApplyPatches;
     } catch (_) {
-      if (!state.localLlm.codingAutoApplyPatches) return;
+      autoApply = state.localLlm.codingAutoApplyPatches;
+    }
+    if (!autoApply) {
+      // 手動適用: カードに「エディタに適用」が出る前に機械チェックする。
+      await _precheckPendingPatches(emit);
+      return;
     }
 
     final packagePatches = [
@@ -4701,6 +4735,139 @@ $avoid$guidance
       if (_cancelRequested) break;
       await _approveCreateFileById(id, emit, auto: true);
     }
+  }
+
+  /// 手動適用モード。新しく出た Update カードのうち「エディタに適用」が出るものを、
+  /// 書き込まずに適用できるか確かめる。NG なら Agent に **1回だけ** 再提案させる。
+  /// 再提案後のカードも NG なら重ねて再提案せず、カードに理由を残して人へ返す。
+  Future<void> _precheckPendingPatches(Emitter<CodingAssistState> emit) async {
+    if (_cancelRequested) return;
+    final ng = <CodingProposedPatch>[];
+    for (final patch in state.pendingPatches) {
+      if (patch.status != CodingPatchStatus.pending || patch.isAddFile) {
+        continue;
+      }
+      if (patch.errorMessage != null) continue;
+      if (!_prechecked.add(patch.id)) continue;
+      if (codingPatchNeedsPackageInstall(
+        relativePath: patch.relativePath,
+        rawDiff: patch.rawDiff,
+      )) {
+        continue;
+      }
+      // 「N 行目に挿入」だけのカードは本文一致を使わない。
+      if (CodingPatchApplier.isInsertOnlyPatch(patch) &&
+          !CodingPatchApplier.hasLocatingContext(patch)) {
+        continue;
+      }
+      if (await _patchMatchesCurrentFile(patch)) continue;
+      ng.add(patch);
+    }
+    if (ng.isEmpty || _cancelRequested) return;
+
+    final retry = <CodingProposedPatch>[];
+    final giveUpIds = <String>{};
+    final retryPaths = <String>{};
+    for (final patch in ng) {
+      final rel = patch.relativePath.replaceAll('\\', '/');
+      if (_precheckRetriedPaths.contains(rel)) {
+        giveUpIds.add(patch.id);
+      } else {
+        retry.add(patch);
+        retryPaths.add(rel);
+      }
+    }
+    _precheckRetriedPaths.addAll(retryPaths);
+
+    if (giveUpIds.isNotEmpty) {
+      const msg =
+          '現状のファイルと一致しないため、適用に失敗する可能性があります。'
+          '再提案は1回済みのため、これ以上自動では行いません。';
+      final pending = [
+        for (final x in state.pendingPatches)
+          if (giveUpIds.contains(x.id)) x.copyWith(errorMessage: msg) else x,
+      ];
+      final thread = state.thread?.copyWith(
+        pendingPatches: pending,
+        updatedAt: DateTime.now(),
+      );
+      if (thread != null) await _repository.saveThread(thread);
+      if (!emit.isDone) {
+        emit(state.copyWith(pendingPatches: pending, thread: thread));
+      }
+    }
+    if (retry.isNotEmpty &&
+        state.harness.maxAutoReproposals > 0 &&
+        !emit.isDone) {
+      // 1度目に失敗したカードは自動で消す（同じファイルの未適用カードも、
+      // 現状を正とした再提案で置き換わるため残さない）。
+      final staleIds = <String>{
+        for (final x in state.pendingPatches)
+          if (x.status == CodingPatchStatus.pending &&
+              !x.isAddFile &&
+              retryPaths.contains(x.relativePath.replaceAll('\\', '/')))
+            x.id,
+      };
+      final cleaned = [
+        for (final x in state.pendingPatches)
+          if (!staleIds.contains(x.id)) x,
+      ];
+      final cleanedThread = state.thread?.copyWith(
+        pendingPatches: cleaned,
+        updatedAt: DateTime.now(),
+      );
+      if (cleanedThread != null) await _repository.saveThread(cleanedThread);
+      if (emit.isDone) return;
+      emit(
+        state.copyWith(
+          pendingPatches: cleaned,
+          thread: cleanedThread,
+          agentStatusMessage: '事前チェック: 現状と不一致のため再提案（1回のみ）',
+          generationTrace: _appendGenerationTrace(
+            state.generationTrace,
+            '（適用前チェックで不一致: ${retry.map((x) => x.relativePath).join(', ')}。1回だけ再提案します）',
+          ),
+        ),
+      );
+      // 生成中なのでキューに入り、ターン終了後にまとめて再提案される。
+      await _startReproposeFromCurrent(emit, retry);
+    }
+  }
+
+  /// 手動「エディタに適用」と同じ基準（タブ→ディスク）で、書き込まずに適用可否を見る。
+  Future<bool> _patchMatchesCurrentFile(CodingProposedPatch patch) async {
+    final root = state.workspaceRoot;
+    if (root == null) return true;
+    final rel = _normalizeWorkspacePath(patch.relativePath);
+    if (rel.isEmpty) return true;
+    final working = rel == patch.relativePath
+        ? patch
+        : patch.copyWith(relativePath: rel);
+    bool applies(String base) =>
+        CodingPatchApplier.applyDetailed(baseContent: base, patch: working)
+            .status ==
+        CodingPatchApplyStatus.applied;
+
+    final open = state.openTabs
+        .where((t) => t.relativePath.replaceAll('\\', '/') == rel)
+        .firstOrNull;
+    if (open != null && applies(open.content)) return true;
+
+    final file = File(p.join(root, rel));
+    if (await file.exists()) {
+      try {
+        final disk = await CodingTextFile.read(file);
+        if ((open == null || disk != open.content) && applies(disk)) {
+          return true;
+        }
+      } catch (_) {
+        // 読めないときは判断できないので止めない
+        return true;
+      }
+      return false;
+    }
+    if (open != null) return false;
+    return applies('');
   }
 
   /// pubspec.yaml のパッケージ行は自動で書かない。カードに理由を残す。
@@ -6079,6 +6246,108 @@ $avoid$guidance
     await _restoreStagedPatch(patch, emit, remove: false);
   }
 
+  /// staged のうち1つの変更塊（hunk）だけ Keep／Undo する。
+  /// Keep: Undo 基準（stagedBefore）へ取り込む。Undo: その塊だけ元に戻してディスクへ書く。
+  Future<void> _onResolveStagedHunk(
+    String patchId,
+    int hunkIndex, {
+    required bool keep,
+    required Emitter<CodingAssistState> emit,
+  }) async {
+    final patch = state.pendingPatches
+        .where((p) => p.id == patchId)
+        .firstOrNull;
+    if (patch == null || !patch.isStaged) return;
+    final before = patch.stagedBeforeContent;
+    final after = patch.stagedAfterContent;
+    if (before == null || after == null) return;
+    final resolved = CodingInlineDiff.resolveHunk(
+      beforeContent: before,
+      afterContent: after,
+      hunkIndex: hunkIndex,
+      keep: keep,
+    );
+    if (resolved == null) return;
+
+    final root = state.workspaceRoot;
+    final rel = _normalizeWorkspacePath(patch.relativePath);
+    final contentChanged = resolved.afterContent != after;
+    var tabs = state.openTabs;
+    if (contentChanged) {
+      if (root == null || rel.isEmpty) return;
+      try {
+        final file = File(p.join(root, rel));
+        await file.parent.create(recursive: true);
+        await file.writeAsString(resolved.afterContent);
+        _rememberWrittenPath(rel);
+      } catch (e) {
+        emit(state.copyWith(errorMessage: 'Undo 失敗: $e'));
+        return;
+      }
+      tabs = [
+        for (final t in tabs)
+          if (t.relativePath.replaceAll('\\', '/') == rel)
+            t.copyWith(content: resolved.afterContent, dirty: false)
+          else
+            t,
+      ];
+    }
+
+    final kept = patch.stagedKeptHunks + (keep ? 1 : 0);
+    final done = resolved.remainingHunks <= 0;
+    final List<CodingProposedPatch> pending;
+    if (done) {
+      // 全 hunk 解決。1つでも Keep していれば適用済み、全部 Undo なら pending に戻す。
+      final status = kept > 0
+          ? CodingPatchStatus.applied
+          : CodingPatchStatus.pending;
+      pending = _withPatchStatus(
+        state.pendingPatches,
+        patch.id,
+        status,
+        clearStaged: true,
+      );
+    } else {
+      final highlight = CodingPatchApplier.highlightRangeAfterApply(
+        beforeContent: resolved.beforeContent,
+        afterContent: resolved.afterContent,
+      );
+      pending = [
+        for (final x in state.pendingPatches)
+          if (x.id == patch.id)
+            x.copyWith(
+              stagedBeforeContent: resolved.beforeContent,
+              stagedAfterContent: resolved.afterContent,
+              stagedKeptHunks: kept,
+              stagedHighlightStart: highlight?.start,
+              stagedHighlightEnd: highlight?.end,
+              clearStagedHighlight: highlight == null,
+              clearError: true,
+            )
+          else
+            x,
+      ];
+    }
+    final thread = state.thread?.copyWith(
+      pendingPatches: pending,
+      updatedAt: DateTime.now(),
+    );
+    if (thread != null) await _repository.saveThread(thread);
+    final remaining = resolved.remainingHunks <= 0 ? 0 : resolved.remainingHunks;
+    emit(
+      state.copyWith(
+        openTabs: tabs,
+        pendingPatches: pending,
+        thread: thread,
+        bumpEditorBufferEpoch: contentChanged,
+        agentStatusMessage: done
+            ? '${keep ? 'Keep' : 'Undo'}（全変更を確定）: ${patch.relativePath}'
+            : '${keep ? 'Keep' : 'Undo'}（残り $remaining 箇所）: ${patch.relativePath}',
+        clearError: true,
+      ),
+    );
+  }
+
   /// staged を適用前本文へ戻す。[remove] ならカード除去、さもなくば pending に戻す。
   Future<void> _restoreStagedPatch(
     CodingProposedPatch patch,
@@ -6098,7 +6367,10 @@ $avoid$guidance
           : _withPatchStatus(
               state.pendingPatches,
               patch.id,
-              CodingPatchStatus.pending,
+              // hunk 単位で Keep 済みなら、残りを戻しても適用済み扱い
+              patch.stagedKeptHunks > 0
+                  ? CodingPatchStatus.applied
+                  : CodingPatchStatus.pending,
               clearStaged: true,
             );
       final thread = state.thread?.copyWith(
@@ -6146,7 +6418,9 @@ $avoid$guidance
               for (final p in state.pendingPatches)
                 if (p.id == patch.id)
                   p.copyWith(
-                    status: CodingPatchStatus.pending,
+                    status: patch.stagedKeptHunks > 0
+                        ? CodingPatchStatus.applied
+                        : CodingPatchStatus.pending,
                     clearError: true,
                     clearStaged: true,
                   )
@@ -6643,6 +6917,7 @@ $avoid$guidance
       ),
     );
     _reproposedCounts.clear();
+    _precheckRetriedPaths.clear();
     _queuedRepropose.clear();
     await _runAgentTurn(
       emit,

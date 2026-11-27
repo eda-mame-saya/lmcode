@@ -45,6 +45,12 @@
 | `app_color_overrides_light` | string (JSON) | ライト配色の上書き。`{ tokenId: ARGB int }`。空／欠落＝既定。実装: `AppThemeController` |
 | `app_color_overrides_dark` | string (JSON) | ダーク配色の上書き（同上） |
 | `dart_sdk_path` | string | 空＝PATH から `dart` 探索。正本: S11 §4.6 |
+| `web_proxy_mode` | string | `environment`（既定）／`direct`／`manual`。Agent の Web 取得用。正本: S11 §4.7 |
+| `web_proxy_host` | string | 手動指定時のプロキシホスト（スキーム・ポートなし） |
+| `web_proxy_port` | int | 手動指定時のポート。既定 8080 |
+| `web_proxy_username` | string | プロキシ認証ユーザー名。空＝認証なし |
+| `web_proxy_bypass` | string | プロキシ除外宛先（カンマ／空白区切り） |
+| `web_proxy_password`（セキュアストレージ） | string | プロキシ認証パスワード。SharedPreferences には保存しない |
 | `custom_llm_models_json` | string (JSON) | S11a 登録一覧 |
 | `coding_custom_prompts` | string (JSON) | S17 カスタムプロンプト上書き。`{ promptId: text }`。欠落／空文字＝組み込み既定。実装: `CodingCustomPromptsLocalDataSource` |
 

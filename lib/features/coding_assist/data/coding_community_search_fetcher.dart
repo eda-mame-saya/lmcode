@@ -2,12 +2,13 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../../../core/network/web_http_client.dart';
 import '../domain/coding_community_search.dart';
 
 /// 許可リスト上の公開検索のみ行う（Stack Overflow／GitHub Issues）。
 final class CodingCommunitySearchFetcher {
   CodingCommunitySearchFetcher({http.Client? httpClient})
-    : _http = httpClient ?? http.Client();
+    : _http = httpClient ?? createWebHttpClient();
 
   final http.Client _http;
   static const _timeout = Duration(seconds: 20);
