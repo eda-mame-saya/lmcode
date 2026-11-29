@@ -14,7 +14,6 @@ abstract final class CodingWorkspaceScan {
     '.dart_tool',
     'build',
     '.idea',
-    '.vscode',
     'Pods',
     '.symlinks',
     '.gradle',
@@ -178,6 +177,7 @@ abstract final class CodingWorkspaceScan {
 
   /// ツリー先頭に寄せるディレクトリ名。
   static const highPriorityDirNames = <String>{
+    ...agentConfigDirNames,
     'lib',
     'test',
     'tests',
@@ -194,14 +194,33 @@ abstract final class CodingWorkspaceScan {
     'res',
   };
 
+  /// AI Agent／エディタ拡張が設定・ルール・スキルを置く隠しフォルダ。
+  /// 除外名と重なっても必ず中身まで走査する（操作・編集対象）。
+  static const agentConfigDirNames = <String>{
+    '.continue',
+    '.agent',
+    '.agents',
+    '.cursor',
+    '.claude',
+    '.codex',
+    '.gemini',
+    '.github',
+    '.windsurf',
+    '.cline',
+    '.roo',
+    '.kiro',
+    '.copilot',
+    '.aider',
+    '.vscode',
+    '.lmcode',
+  };
+
   static bool isExcludedDirName(String name) {
     final n = name.trim();
     if (n.isEmpty) return true;
+    if (agentConfigDirNames.contains(n)) return false;
     if (n.endsWith('.egg-info')) return true;
-    if (n.startsWith('.') && n != '.') {
-      // 隠しディレクトリは原則除外（.git 等）。設定ファイルはファイル側で許可。
-      return excludedDirNames.contains(n) || n == '.git';
-    }
+    // 隠しディレクトリも除外リスト以外は走査対象（.continue / .agent 等）。
     return excludedDirNames.contains(n);
   }
 
@@ -261,16 +280,38 @@ abstract final class CodingWorkspaceScan {
           name == '.dockerignore' ||
           name == '.npmrc' ||
           name == '.nvmrc' ||
+          name == '.gitattributes' ||
+          name == '.prettierrc' ||
+          name == '.eslintrc' ||
+          name == '.babelrc' ||
           name == '.env' ||
           name.startsWith('.env.')) {
         return true;
       }
       return ext.isNotEmpty && textExtensions.contains(ext);
     }
-    // 拡張子なし（Makefile / LICENSE / ユーザー作成ファイル等）も索引に含める
-    if (ext.isEmpty) return true;
+    // 拡張子なしは既知の名前のみ読み込み可。それ以外は拡張子を付ければ読み込み可になる。
+    if (ext.isEmpty) return knownExtensionlessNames.contains(name);
     return textExtensions.contains(ext);
   }
+
+  /// 拡張子がなくても読み込み可とするファイル名。
+  static const knownExtensionlessNames = <String>{
+    'Dockerfile',
+    'Makefile',
+    'LICENSE',
+    'Gemfile',
+    'Podfile',
+    'Procfile',
+    'Rakefile',
+    'Jenkinsfile',
+    'Vagrantfile',
+    'Brewfile',
+    'Fastfile',
+    'Appfile',
+    'Cartfile',
+    'Pipfile',
+  };
 
   static int _fileSortKey(String name) {
     if (highPriorityFileNames.contains(name)) return 0;
@@ -308,11 +349,15 @@ abstract final class CodingWorkspaceScan {
     }
     final files = <String>[];
     final dirs = <String>[];
+    final unreadable = <String>[];
+    final skippedDirs = <String>[];
     final treeLines = <String>[];
     var truncated = false;
 
+    bool atCap() => files.length + unreadable.length >= fileCap;
+
     Future<void> walk(Directory dir, String rel, int depth) async {
-      if (files.length >= fileCap) {
+      if (atCap()) {
         truncated = true;
         return;
       }
@@ -348,28 +393,36 @@ abstract final class CodingWorkspaceScan {
         return na.compareTo(nb);
       });
       for (final entity in fileKids) {
-        if (files.length >= fileCap) {
+        if (atCap()) {
           truncated = true;
           return;
         }
         final name = p.basename(entity.path);
-        if (!isTextFile(entity.path)) continue;
         final childRel =
             (rel.isEmpty ? name : p.join(rel, name)).replaceAll('\\', '/');
+        if (!isTextFile(entity.path)) {
+          // 表示のみ（読み込み不可）。LLM 向け索引・ツリー要約には載せない。
+          unreadable.add(childRel);
+          continue;
+        }
         files.add(childRel);
         if (treeLines.length < treeCap) {
           treeLines.add('${'  ' * depth}$name');
         }
       }
       for (final entity in dirKids) {
-        if (files.length >= fileCap) {
+        if (atCap()) {
           truncated = true;
           return;
         }
         final name = p.basename(entity.path);
         final childRel =
             (rel.isEmpty ? name : p.join(rel, name)).replaceAll('\\', '/');
-        if (isExcludedDir(childRel)) continue;
+        if (isExcludedDir(childRel)) {
+          // フォルダ自体はツリーに出すが、中身は走査しない（.git / node_modules 等）。
+          skippedDirs.add(childRel);
+          continue;
+        }
         dirs.add(childRel);
         if (treeLines.length < treeCap) {
           treeLines.add('${'  ' * depth}$name/');
@@ -409,6 +462,8 @@ abstract final class CodingWorkspaceScan {
       rootLabel: label,
       relativeFiles: files,
       relativeDirectories: dirs,
+      relativeUnreadableFiles: unreadable,
+      relativeSkippedDirectories: skippedDirs,
       treeText: tree.toString(),
       truncated: truncated,
       kind: kind,
@@ -422,6 +477,8 @@ final class CodingWorkspaceIndex {
     required this.rootLabel,
     required this.relativeFiles,
     this.relativeDirectories = const [],
+    this.relativeUnreadableFiles = const [],
+    this.relativeSkippedDirectories = const [],
     required this.treeText,
     required this.truncated,
     this.kind = CodingWorkspaceKind.generic,
@@ -433,6 +490,12 @@ final class CodingWorkspaceIndex {
 
   /// 空フォルダ表示用。除外済みディレクトリの相対パス一覧。
   final List<String> relativeDirectories;
+
+  /// 読み込み不可ファイル（ホワイトリスト外・拡張子なし等）。フォルダ表示専用。
+  final List<String> relativeUnreadableFiles;
+
+  /// 除外対象だがフォルダ表示だけ行うディレクトリ（中身は未走査）。
+  final List<String> relativeSkippedDirectories;
   final String treeText;
   final bool truncated;
 

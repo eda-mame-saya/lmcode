@@ -6,10 +6,14 @@ final class CodingFileTreeNode {
     required this.name,
     required this.relativePath,
     required this.isDirectory,
+    this.isReadable = true,
     List<CodingFileTreeNode>? children,
   }) : children = children ?? <CodingFileTreeNode>[];
 
   final String name;
+
+  /// false のファイルは表示のみ（読み込み不可。拡張子を付けると読み込み可になる場合がある）。
+  final bool isReadable;
 
   /// ディレクトリは末尾スラッシュなしの相対パス。ファイルは相対パス。
   final String relativePath;
@@ -20,6 +24,7 @@ final class CodingFileTreeNode {
   static List<CodingFileTreeNode> fromRelativeFiles(
     List<String> relativeFiles, {
     List<String> relativeDirectories = const [],
+    List<String> unreadableFiles = const [],
   }) {
     final root = CodingFileTreeNode(
       name: '',
@@ -45,6 +50,7 @@ final class CodingFileTreeNode {
     void ensurePath({
       required String rel,
       required bool asDirectory,
+      bool readable = true,
     }) {
       final normalized = rel.replaceAll('\\', '/').trim();
       if (normalized.isEmpty) return;
@@ -65,6 +71,7 @@ final class CodingFileTreeNode {
               name: part,
               relativePath: pathSoFar,
               isDirectory: false,
+              isReadable: readable,
             ),
           );
         } else {
@@ -78,6 +85,9 @@ final class CodingFileTreeNode {
     }
     for (final file in relativeFiles) {
       ensurePath(rel: file, asDirectory: false);
+    }
+    for (final file in unreadableFiles) {
+      ensurePath(rel: file, asDirectory: false, readable: false);
     }
     _sortRecursive(root);
     return root.children;

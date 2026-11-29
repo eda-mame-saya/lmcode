@@ -61,6 +61,8 @@ class _CodingAssistSettingsDialog extends StatelessWidget {
               children: [
                 const _SettingsSectionTitle('表示'),
                 const _ThemeModeRow(),
+                const _ThemePresetRow(),
+                const _ThemeHighContrastRow(),
                 const _AppColorsSection(),
                 _FontSizeStepperRow(
                   label: 'メニュー',
@@ -875,6 +877,78 @@ class _ThemeModeRow extends StatelessWidget {
           );
         },
       ),
+    );
+  }
+}
+
+/// 配色系統（オレンジ／ブルー／レッド／グリーン／モノクロ）。ライト／ダーク共通。
+class _ThemePresetRow extends StatelessWidget {
+  const _ThemePresetRow();
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = getIt<AppThemeController>();
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: ListenableBuilder(
+        listenable: controller,
+        builder: (context, _) {
+          final brightness = Theme.of(context).brightness;
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const SizedBox(width: 220, child: Text('配色')),
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final preset in AppThemePreset.values)
+                      ChoiceChip(
+                        avatar: CircleAvatar(
+                          radius: 8,
+                          backgroundColor: preset.previewColor(
+                            brightness: brightness,
+                            highContrast: controller.highContrast,
+                          ),
+                        ),
+                        label: Text(preset.label),
+                        selected: controller.preset == preset,
+                        onSelected: (_) => controller.setPreset(preset),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// ハイコントラスト切替（選択中の配色系統・ライト／ダークの両方に適用）。
+class _ThemeHighContrastRow extends StatelessWidget {
+  const _ThemeHighContrastRow();
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = getIt<AppThemeController>();
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        return SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          title: const Text('ハイコントラスト'),
+          subtitle: Text(
+            '文字と背景の差・枠線を強めます',
+            style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor),
+          ),
+          value: controller.highContrast,
+          onChanged: controller.setHighContrast,
+        );
+      },
     );
   }
 }

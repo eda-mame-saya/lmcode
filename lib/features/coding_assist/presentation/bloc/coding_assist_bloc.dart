@@ -688,6 +688,33 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     return '${result.substring(0, cap)}\n…';
   }
 
+  /// 走査上限などで [rel] が索引から漏れた場合に補う（読み込み可否は拡張子で判定）。
+  CodingWorkspaceIndex _ensureIndexedFile(
+    CodingWorkspaceIndex scanned,
+    String rel,
+  ) {
+    if (scanned.relativeFiles.contains(rel) ||
+        scanned.relativeUnreadableFiles.contains(rel)) {
+      return scanned;
+    }
+    final readable = CodingWorkspaceScan.isTextFile(rel);
+    return CodingWorkspaceIndex(
+      rootPath: scanned.rootPath,
+      rootLabel: scanned.rootLabel,
+      relativeFiles: readable
+          ? [...scanned.relativeFiles, rel]
+          : scanned.relativeFiles,
+      relativeDirectories: scanned.relativeDirectories,
+      relativeUnreadableFiles: readable
+          ? scanned.relativeUnreadableFiles
+          : [...scanned.relativeUnreadableFiles, rel],
+      relativeSkippedDirectories: scanned.relativeSkippedDirectories,
+      treeText: scanned.treeText,
+      truncated: scanned.truncated,
+      kind: scanned.kind,
+    );
+  }
+
   Future<CodingWorkspaceIndex> _scanWorkspace(
     String root, {
     CodingWorkspaceKind? forceKind,
@@ -2146,7 +2173,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         !anyEmptyTarget;
     final currentLine = state.localLlm.codingAutoOmitsReadFile
         ? '古い内容の推測禁止。下記現状の行をそのまま - に使う。read_file は出さない。'
-        : '古い内容の推測禁止。read_file または下記現状の行をそのまま - に使う。';
+        : '古い内容の推測禁止。下記現状の行をそのまま - に使う。';
     if (anyReviseExisting && !anyChooseNewPath && !anyAddExists) {
       prompt
         ..writeln('作成先にファイルが既にあります。上書きせず、現状を正として既存ファイルの修正案にしてください。')
@@ -2159,7 +2186,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       prompt.writeln(codingAddFileExistsAutoReproposeLead);
     } else {
       prompt
-        ..writeln('適用に失敗した変更があります。ディスク／エディタの現状を正として修正案を出し直してください。')
+        ..writeln('変更が適用に失敗。ディスク／エディタの現状を正として修正案を出し直せ。')
         ..writeln(currentLine);
     }
     if (anyAddExists && !addExistsOnly) {
@@ -5819,16 +5846,7 @@ $avoid$guidance
       _rememberWrittenPath(rel);
 
       final scanned = await _scanWorkspace(root);
-      final index = scanned.relativeFiles.contains(rel)
-          ? scanned
-          : CodingWorkspaceIndex(
-              rootPath: scanned.rootPath,
-              rootLabel: scanned.rootLabel,
-              relativeFiles: [...scanned.relativeFiles, rel],
-              relativeDirectories: scanned.relativeDirectories,
-              treeText: scanned.treeText,
-              truncated: scanned.truncated,
-            );
+      final index = _ensureIndexedFile(scanned, rel);
 
       var tabs = state.openTabs;
       if (open != null) {
@@ -7478,16 +7496,7 @@ $avoid$guidance
       await file.writeAsString('');
       // 走査対象外拡張子でもツリーに出す（明示作成したファイルは必ず載せる）。
       final scanned = await _scanWorkspace(root);
-      final index = scanned.relativeFiles.contains(rel)
-          ? scanned
-          : CodingWorkspaceIndex(
-              rootPath: scanned.rootPath,
-              rootLabel: scanned.rootLabel,
-              relativeFiles: [...scanned.relativeFiles, rel],
-              relativeDirectories: scanned.relativeDirectories,
-              treeText: scanned.treeText,
-              truncated: scanned.truncated,
-            );
+      final index = _ensureIndexedFile(scanned, rel);
       final alreadyOpen = state.openTabs.any((t) => t.relativePath == rel);
       emit(
         state.copyWith(

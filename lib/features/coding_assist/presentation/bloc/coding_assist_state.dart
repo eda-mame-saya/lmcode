@@ -515,6 +515,8 @@ final class CodingAssistState extends Equatable {
     index?.kind,
     index?.relativeFiles.length,
     index?.relativeDirectories.length,
+    index?.relativeUnreadableFiles.length,
+    index?.relativeSkippedDirectories.length,
     openTabs.map(
       (t) =>
           '${t.relativePath}:${t.dirty}:${t.content.length}:${t.content.hashCode}',

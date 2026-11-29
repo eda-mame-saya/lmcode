@@ -42,6 +42,8 @@
 | `coding_ui_font_editor` | double | S16 エディタ部。既定 **13** |
 | `coding_ui_font_agent` | double | S16 Agent 部。既定 **13** |
 | `app_theme_mode` | string | 外観。`system`／`light`／`dark`。既定 **system**。実装: `AppThemeController` |
+| `app_theme_preset` | string | 配色系統。`orange`（既定）／`blue`／`red`／`green`／`mono`。ライト／ダーク共通。実装: `AppThemeController`・`AppThemePalettes` |
+| `app_theme_high_contrast` | bool | ハイコントラスト。既定 **false**。選択中の配色系統のライト／ダーク両方に適用 |
 | `app_color_overrides_light` | string (JSON) | ライト配色の上書き。`{ tokenId: ARGB int }`。空／欠落＝既定。実装: `AppThemeController` |
 | `app_color_overrides_dark` | string (JSON) | ダーク配色の上書き（同上） |
 | `dart_sdk_path` | string | 空＝PATH から `dart` 探索。正本: S11 §4.6 |
@@ -64,6 +66,7 @@
 
 | 日付 | 内容 |
 |------|------|
+| 2026-11-29 | `app_theme_preset`（配色系統）・`app_theme_high_contrast` を追加 |
 | 2026-11-06 | `coding_custom_prompts`（S17）を追加 |
 | 2026-10-27 | `app_color_overrides_light`／`_dark`（個別色カスタム）を追加 |
 | 2026-10-27 | `app_theme_mode`（ライト／ダーク／システム）を追加 |

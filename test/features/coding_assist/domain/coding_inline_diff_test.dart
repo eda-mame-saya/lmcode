@@ -106,6 +106,40 @@ void main() {
       expect(hunks[1].afterStart, 32);
     });
 
+    test('duplicate earlier line does not steal the later edit', () {
+      final beforeLines = <String>[
+        for (var i = 1; i <= 100; i++) 'unique-$i',
+      ];
+      beforeLines[59] = 'same-wording';
+      beforeLines[87] = 'same-wording';
+      beforeLines[88] = 'line-89-old';
+      final afterLines = [...beforeLines];
+      afterLines[87] = 'line-88-new';
+      afterLines[88] = 'line-89-new';
+      final hunks = CodingInlineDiff.hunks(
+        beforeContent: '${beforeLines.join('\n')}\n',
+        afterContent: '${afterLines.join('\n')}\n',
+      );
+      expect(hunks, hasLength(1));
+      expect(hunks.single.beforeStart, 88);
+      expect(hunks.single.beforeEnd, 89);
+      expect(hunks.single.afterStart, 88);
+      expect(hunks.single.afterEnd, 89);
+      expect(hunks.single.deletedLines, ['same-wording', 'line-89-old']);
+      expect(hunks.single.insertedLines, ['line-88-new', 'line-89-new']);
+
+      final undone = CodingInlineDiff.resolveHunk(
+        beforeContent: '${beforeLines.join('\n')}\n',
+        afterContent: '${afterLines.join('\n')}\n',
+        hunkIndex: 0,
+        keep: false,
+      )!;
+      final restored = undone.afterContent.split('\n');
+      expect(restored[59], 'same-wording');
+      expect(restored[87], 'same-wording');
+      expect(restored[88], 'line-89-old');
+    });
+
     test('separate edits inside the body become separate hunks', () {
       const before = 'a\nb\nc\nd\ne\nf\ng\n';
       const after = 'a\nB\nc\nd\ne\nF\ng\n';

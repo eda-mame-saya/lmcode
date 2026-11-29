@@ -101,8 +101,14 @@ class _LmCodeAppState extends State<LmCodeApp> {
       builder: (context, _) {
         return MaterialApp.router(
           title: 'lmcode',
-          theme: buildAppLightTheme(colors: themeController.lightColors),
-          darkTheme: buildAppDarkTheme(colors: themeController.darkColors),
+          theme: buildAppLightTheme(
+            colors: themeController.lightColors,
+            highContrast: themeController.highContrast,
+          ),
+          darkTheme: buildAppDarkTheme(
+            colors: themeController.darkColors,
+            highContrast: themeController.highContrast,
+          ),
           themeMode: themeController.themeMode,
           routerConfig: _router,
         );

@@ -242,17 +242,25 @@ class AppColors extends ThemeExtension<AppColors> {
       dialogCancel: lerpColor(dialogCancel, other.dialogCancel),
       destructive: lerpColor(destructive, other.destructive),
       editorBackground: lerpColor(editorBackground, other.editorBackground),
-      editorGutterBackground:
-          lerpColor(editorGutterBackground, other.editorGutterBackground),
-      editorTabBarBackground:
-          lerpColor(editorTabBarBackground, other.editorTabBarBackground),
+      editorGutterBackground: lerpColor(
+        editorGutterBackground,
+        other.editorGutterBackground,
+      ),
+      editorTabBarBackground: lerpColor(
+        editorTabBarBackground,
+        other.editorTabBarBackground,
+      ),
       minimapBackground: lerpColor(minimapBackground, other.minimapBackground),
-      terminalBackground:
-          lerpColor(terminalBackground, other.terminalBackground),
+      terminalBackground: lerpColor(
+        terminalBackground,
+        other.terminalBackground,
+      ),
       previewBackground: lerpColor(previewBackground, other.previewBackground),
       previewForeground: lerpColor(previewForeground, other.previewForeground),
-      codeBlockBackground:
-          lerpColor(codeBlockBackground, other.codeBlockBackground),
+      codeBlockBackground: lerpColor(
+        codeBlockBackground,
+        other.codeBlockBackground,
+      ),
       subtleBorder: lerpColor(subtleBorder, other.subtleBorder),
       blockquoteBorder: lerpColor(blockquoteBorder, other.blockquoteBorder),
       ruleBorder: lerpColor(ruleBorder, other.ruleBorder),
@@ -262,10 +270,14 @@ class AppColors extends ThemeExtension<AppColors> {
       contentFaint: lerpColor(contentFaint, other.contentFaint),
       diffAddBackground: lerpColor(diffAddBackground, other.diffAddBackground),
       diffAddForeground: lerpColor(diffAddForeground, other.diffAddForeground),
-      diffRemoveBackground:
-          lerpColor(diffRemoveBackground, other.diffRemoveBackground),
-      diffRemoveForeground:
-          lerpColor(diffRemoveForeground, other.diffRemoveForeground),
+      diffRemoveBackground: lerpColor(
+        diffRemoveBackground,
+        other.diffRemoveBackground,
+      ),
+      diffRemoveForeground: lerpColor(
+        diffRemoveForeground,
+        other.diffRemoveForeground,
+      ),
       statusRunning: lerpColor(statusRunning, other.statusRunning),
       panelAccentSoft: lerpColor(panelAccentSoft, other.panelAccentSoft),
     );
@@ -278,16 +290,28 @@ class AppColors extends ThemeExtension<AppColors> {
 ThemeData buildAppTheme({
   Brightness brightness = Brightness.light,
   AppColors? colors,
+  bool highContrast = false,
 }) {
   final appColors =
-      colors ?? (brightness == Brightness.dark ? AppColors.dark : AppColors.light);
+      colors ??
+      (brightness == Brightness.dark ? AppColors.dark : AppColors.light);
 
-  final colorScheme = ColorScheme.fromSeed(
+  var colorScheme = ColorScheme.fromSeed(
     seedColor: appColors.primary,
     brightness: brightness,
     primary: appColors.primary,
     onPrimary: appColors.onPrimary,
+    contrastLevel: highContrast ? 1.0 : 0.0,
   );
+  if (highContrast) {
+    colorScheme = colorScheme.copyWith(
+      surface: appColors.pageBackground,
+      onSurface: appColors.contentForeground,
+      onSurfaceVariant: appColors.contentMuted,
+      outline: appColors.ruleBorder,
+      outlineVariant: appColors.subtleBorder,
+    );
+  }
 
   return ThemeData(
     colorScheme: colorScheme,
@@ -307,25 +331,29 @@ ThemeData buildAppTheme({
         foregroundColor: appColors.onPrimary,
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
         textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
         textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
     ),
   );
 }
 
-ThemeData buildAppLightTheme({AppColors? colors}) =>
-    buildAppTheme(brightness: Brightness.light, colors: colors);
+ThemeData buildAppLightTheme({AppColors? colors, bool highContrast = false}) =>
+    buildAppTheme(
+      brightness: Brightness.light,
+      colors: colors,
+      highContrast: highContrast,
+    );
 
-ThemeData buildAppDarkTheme({AppColors? colors}) =>
-    buildAppTheme(brightness: Brightness.dark, colors: colors);
+ThemeData buildAppDarkTheme({AppColors? colors, bool highContrast = false}) =>
+    buildAppTheme(
+      brightness: Brightness.dark,
+      colors: colors,
+      highContrast: highContrast,
+    );

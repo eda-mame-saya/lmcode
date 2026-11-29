@@ -720,7 +720,11 @@ class _LeftMenuPaneState extends State<_LeftMenuPane> {
     }
     final nodes = CodingFileTreeNode.fromRelativeFiles(
       index.relativeFiles,
-      relativeDirectories: index.relativeDirectories,
+      relativeDirectories: [
+        ...index.relativeDirectories,
+        ...index.relativeSkippedDirectories,
+      ],
+      unreadableFiles: index.relativeUnreadableFiles,
     );
     final scheme = Theme.of(context).colorScheme;
     return Column(
@@ -1437,6 +1441,17 @@ class _FileTreeNodeTile extends StatelessWidget {
               child: InkWell(
                 onTap: () {
                   onSelect(node.relativePath, isDirectory: false);
+                  if (!node.isReadable) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          '読み込み不可のファイルです: ${node.name}\n'
+                          '対応する拡張子（例: .txt / .md / .dart）を付けるとファイルを開けます',
+                        ),
+                      ),
+                    );
+                    return;
+                  }
                   context.read<CodingAssistBloc>().add(
                     CodingAssistOpenFileRequested(node.relativePath),
                   );
@@ -1452,7 +1467,14 @@ class _FileTreeNodeTile extends StatelessWidget {
                         style: TextStyle(
                           fontSize: fontSize,
                           height: 1,
-                          color: selected ? scheme.primary : null,
+                          color: selected
+                              ? scheme.primary
+                              : (node.isReadable
+                                    ? null
+                                    : scheme.onSurface.withValues(alpha: 0.4)),
+                          fontStyle: node.isReadable
+                              ? null
+                              : FontStyle.italic,
                         ),
                         overflow: TextOverflow.ellipsis,
                       ),

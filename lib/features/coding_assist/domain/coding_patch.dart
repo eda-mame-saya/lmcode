@@ -743,9 +743,11 @@ abstract final class CodingPatchApplier {
       );
       if (d3 != null) return d3;
 
-      // コメント等で行が連続していないとき: 差分のある行だけ個別置換
-      final pairwise = _applyChangedLinesPairwise(base, hunk);
-      if (pairwise != null) return pairwise;
+      // コメント等で行が連続していないとき。
+      // 同じ文言が手前にもある場合は、最初の出現ではなく、
+      // 同じ hunk の他の変更行に最も近いまとまりへ当てる。
+      final anchored = _applyChangedLinesAnchored(base, hunk);
+      if (anchored != null) return anchored;
     }
 
     // 全体をコンテキスト込みでインデント無視
@@ -766,32 +768,124 @@ abstract final class CodingPatchApplier {
     return true;
   }
 
-  /// 削除／追加の行数が同じとき、異なる行だけを個別に置換する。
-  /// （間にコメントがある ThemeData ブロック等で連続一致しないケース向け）
-  static String? _applyChangedLinesPairwise(String base, _PatchHunk hunk) {
+  /// 削除／追加の行数が同じとき、異なる行を同じまとまりとして置換する。
+  ///
+  /// 行ごとにファイル先頭から置換すると、88行目と同じ文言が60行目にもあるとき
+  /// 60行目と89行目のように離れた行を一緒に直してしまう。
+  /// 候補が複数あるときは、変更行どうしの間隔が最小の組だけを採用する。
+  /// 組が離れている、または同じ間隔の組が複数あるときは null。
+  static String? _applyChangedLinesAnchored(String base, _PatchHunk hunk) {
     final del = hunk.deletedLines;
     final ins = hunk.insertedLines;
     if (del.isEmpty || del.length != ins.length) return null;
 
-    var current = base;
-    var changed = false;
+    final jobs = <int>[];
     for (var i = 0; i < del.length; i++) {
-      if (del[i] == ins[i]) continue;
-      changed = true;
-      final next =
-          _applyByLines(current, del[i], ins[i], ignoreTrailingWs: false) ??
-          _applyByLines(current, del[i], ins[i], ignoreTrailingWs: true) ??
-          _applyByLines(
-            current,
-            del[i],
-            ins[i],
-            ignoreTrailingWs: true,
-            ignoreLeadingWs: true,
-          );
-      if (next == null) return null;
-      current = next;
+      if (del[i] != ins[i]) jobs.add(i);
     }
-    return changed ? current : base;
+    if (jobs.isEmpty) return base;
+
+    final baseLines = base.split('\n');
+    final hits = <List<({int index, int penalty})>>[];
+    for (final job in jobs) {
+      final found = _lineHits(baseLines, del[job]);
+      if (found.isEmpty) return null;
+      hits.add(found);
+    }
+
+    // 変更行のあいだにコメントが数行あっても同一箇所とみなす上限。
+    const maxStep = 8;
+    final picked = _pickAnchoredLines(hits, maxStep: maxStep) ??
+        _pickSoleHits(hits);
+    if (picked == null) return null;
+
+    final lines = List<String>.of(baseLines);
+    for (var n = 0; n < picked.length; n++) {
+      lines[picked[n]] = ins[jobs[n]];
+    }
+    return lines.join('\n');
+  }
+
+  /// 間隔が最小の組。同じ間隔が複数あるときは null。
+  /// 隣の変更行から [maxStep] 行より離れた組は、近い組があるときの候補にしない。
+  static List<int>? _pickAnchoredLines(
+    List<List<({int index, int penalty})>> hits, {
+    required int maxStep,
+  }) {
+    List<int>? best;
+    var bestSpan = 1 << 30;
+    var bestPenalty = 1 << 30;
+    var ties = 0;
+    var visits = 0;
+
+    void consider(List<int> chosen, int penalty) {
+      final span = chosen.last - chosen.first;
+      if (span > bestSpan || (span == bestSpan && penalty > bestPenalty)) {
+        return;
+      }
+      if (span == bestSpan && penalty == bestPenalty) {
+        ties++;
+        return;
+      }
+      best = List<int>.of(chosen);
+      bestSpan = span;
+      bestPenalty = penalty;
+      ties = 1;
+    }
+
+    bool walk(int jobPos, List<int> chosen, int prev, int penalty) {
+      if (++visits > 20000) return false;
+      if (jobPos == hits.length) {
+        consider(chosen, penalty);
+        return true;
+      }
+      for (final hit in hits[jobPos]) {
+        if (prev >= 0) {
+          if (hit.index <= prev) continue;
+          if (hit.index - prev > maxStep) continue;
+        }
+        chosen.add(hit.index);
+        final ok = walk(jobPos + 1, chosen, hit.index, penalty + hit.penalty);
+        chosen.removeLast();
+        if (!ok) return false;
+      }
+      return true;
+    }
+
+    if (!walk(0, <int>[], -1, 0)) return null;
+    if (best == null || ties != 1) return null;
+    return best;
+  }
+
+  /// 各行の一致が1箇所だけのとき、その組をファイル順のまま使う。
+  static List<int>? _pickSoleHits(List<List<({int index, int penalty})>> hits) {
+    if (hits.any((h) => h.length != 1)) return null;
+    final only = [for (final h in hits) h.single.index];
+    for (var i = 1; i < only.length; i++) {
+      if (only[i] <= only[i - 1]) return null;
+    }
+    return only;
+  }
+
+  /// [needle] に一致する行。完全一致を優先し、行末・行頭の空白差は罰則つきで残す。
+  static List<({int index, int penalty})> _lineHits(
+    List<String> baseLines,
+    String needle,
+  ) {
+    final trimRight = needle.trimRight();
+    final trim = needle.trim();
+    final hits = <({int index, int penalty})>[];
+    for (var i = 0; i < baseLines.length; i++) {
+      final line = baseLines[i];
+      if (line == needle) {
+        hits.add((index: i, penalty: 0));
+      } else if (line.trimRight() == trimRight) {
+        hits.add((index: i, penalty: 1));
+      } else if (trim.isNotEmpty && line.trim() == trim) {
+        hits.add((index: i, penalty: 2));
+      }
+    }
+    return hits;
   }
 
   static List<_PatchHunk> _parseHunks(String patchBody) {
