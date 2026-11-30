@@ -310,9 +310,3 @@ abstract final class LocalLlmPresets {
   /// 互換エイリアス。
   static const defaultBaseUrl = 'http://127.0.0.1:8080';
 }
-
-/// @Deprecated 移行互換。新規は [LocalLlmConnectionSettings]。
-typedef OllamaConnectionSettings = LocalLlmConnectionSettings;
-
-/// @Deprecated 移行互換。
-typedef OllamaModelPresets = LocalLlmPresets;

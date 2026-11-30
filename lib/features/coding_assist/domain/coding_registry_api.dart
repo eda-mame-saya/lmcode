@@ -1,3 +1,5 @@
+import 'coding_read_prompt.dart';
+
 /// レジストリ／公開 API 面の事実確認（09 手法 C／A3）。
 
 const codingRegistryApiMaxChars = 6000;
@@ -147,7 +149,7 @@ String codingRegistryApiGuardRepairMessage({
       '提案 Patch が、依存パッケージのこの版に無い（または見つからない）API を使っています。'
       'カードにはせず、正しい API で書き直してください。',
     )
-    ..writeln('read_file・list_dir・grep・不足: は書かない。必要なら check_package_api で確認してよい。')
+    ..writeln('${CodingReadPrompt.forbidAll}必要なら check_package_api で確認してよい。')
     ..writeln('---');
   for (final m in misses) {
     buf.writeln(

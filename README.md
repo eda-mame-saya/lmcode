@@ -3,21 +3,22 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 ローカル LLM を中核にした **デスクトップ向けコーディングアシスト**（Flutter）。  
-**クライアント PC で現実的な速度**を重視し、おおよそ **10B〜26B** 級の GGUF を想定します（速度優先では Gemma 4 系など 〜12B）。端末上の `llama-server`（llama.cpp）で Agent・編集・ターミナルを使えます。オフライン完結は前提ではなく、必要に応じて Web／ローカル参照で弱みを補います。大規模ローカル LLM 連携は限定的です。
+**クライアント PC で現実的な速度**を重視し、おおよそ **10B〜26B** 級の GGUF を想定します（速度優先では Gemma 4 系など 〜12B）。端末上の `llama-server`（llama.cpp）で Agent・編集・ターミナルを使えます。オフライン完結は前提ではなく、必要に応じて Web／ローカル参照で弱みを補います。大規模ローカル LLM 連携（Strata）は任意・限定的です。
 
 ```text
-起動（S16）
+起動（S16 コーディングアシスト）
   左: フォルダ／検索／Git
   中央: エディタ ＋ ターミナル
   右: Agent
-        └→ エンジン設定（S11）→ モデル追加（S11a）
+        ├→ エンジン設定（S11）→ モデル追加（S11a）
+        └→ カスタムプロンプト（S17）
 ```
 
 | 項目 | 内容 |
 |------|------|
 | 対象 OS | **macOS**／**Windows**（起動画面はコーディングアシスト S16） |
-| 生成 AI | **llama.cpp のみ**（Ollama／クラウド LLM は正としない） |
-| 外部参照 | **任意**（公開ドキュメント・パッケージ情報等。ソース全文の常時クラウド送信はしない） |
+| 生成 AI | **llama.cpp（`llama-server`）が正**（Ollama／クラウド LLM は正としない）。Strata（OpenAI 互換・`strata serve`）は S11 で選べる任意バックエンドで、限定的な扱い |
+| 外部参照 | **任意**（公開ドキュメント・パッケージ情報・人が貼った URL 等。ソース全文の常時クラウド送信はしない） |
 | モデル | **GGUF は同梱しない**。利用者が追加（ライセンスは利用者責任） |
 | ログイン | 不要（会話・設定・ソース正本は端末ローカル） |
 
@@ -26,11 +27,15 @@
 ## できること
 
 - プロジェクトフォルダを開いてツリー閲覧・編集・保存（未選択時は Flutter プロジェクト新規作成も可）
-- 右ペイン Agent による複数ファイルの読取・変更案（パッチ適用／却下）
+- 右ペイン Agent による複数ファイルの読取・変更案（エディタへ仮適用して Keep／Undo。新規ファイルは作成承認）
+- Agent の **＋プロンプト補助**（エラー解析／新規・修正ソース提案／ドキュメント作成・修正／プログラム分析／タスク分解・評価／テスト実行／最新 docs 調査／URL を読んで調査 など）
 - 内蔵ターミナル（cwd＝ワークスペースルート。未選択時はホーム）
-- ワークスペース種別の自動判定（Flutter／Xcode・Swift／React／Android／Python／汎用）
+- ワークスペース種別の自動判定（Flutter／Xcode・Swift／React／Android／Python／小説（任意）／汎用）
 - Dart 入力中補完（Flutter／Dart SDK）、Swift 入力中補完・定義（macOS＋Xcode）
-- Flutter ワークスペースでは Agent 自動実行時に analyze／test の自動検証（最大 3 セット）
+- Flutter ワークスペースでは Agent 自動実行時に analyze／test の自動検証（失敗時の自動修正は **最大 2／3／4 セット**＝軽快／標準／深掘り）
+- **運用パターン**（軽快／標準／深掘り。コーディング用と文章用は別）で、ctx・ループ回数・検証の厚さ・Web／ローカル参照の深さをまとめて切替
+- Web／ローカル参照（任意）: 版付きライブラリ docs、URL 取得、コミュニティ検索（許可リスト・既定 OFF）、WS 内 md 索引・上流メモ
+- カスタムプロンプト（S17）で Agent 用プロンプトを個別に上書き
 
 詳細な画面仕様は [`document/詳細設計/画面/S16_コーディングアシスト.md`](document/詳細設計/画面/S16_コーディングアシスト.md) を参照してください。
 
@@ -106,25 +111,37 @@ build/macos/Build/Products/Release/lmcode.app
 
 ### 1. `llama-server` の配置
 
-探索順の例（先頭から存在するものを使用）:
+探索順（先頭から存在するものを使用）:
 
 1. `~/Documents/LMCode/local_llm/llama-server`
-2. 実行ファイル近傍の `local_llm/llama-server`
-3. Homebrew: `/opt/homebrew/bin/llama-server` または `/usr/local/bin/llama-server`
-4. `PATH` 上の `llama-server`
+2. 実行ファイル近傍の `local_llm/llama-server`（実行ファイルのフォルダから親へ最大 8 階層）
+3. Homebrew（macOS）: `/opt/homebrew/bin/llama-server` または `/usr/local/bin/llama-server`
+4. `PATH` 上の `llama-server`（Windows は `where`）
 
 開発時は `brew install llama.cpp` が手早いです。  
-既定ポートは **8080** です。**Ollama が動いているとポートがぶつかる**ことがあるため、利用時は Ollama を止めてください（アンインストールは不要）。
+既定ポートは **8080** です。**Ollama が動いているとポートがぶつかる**ことがあるため、利用時は Ollama を止めてください（アンインストールは不要）。Strata を使う場合の既定ポートは **8090** です。
 
 ### 2. GGUF の追加
 
 1. アプリを起動する（S16）
-2. エンジン設定（S11）を開く
+2. ツールバーの **エンジン設定**（S11）を開く
 3. **モデルを追加…**（S11a）からローカルの `.gguf` を取り込む  
    - コピー先: `~/Documents/LMCode/local_llm/models/`
-4. **コーディング用モデル**とコンテキスト長（既定 **131072 / 128k**、最大 256k）を選んで保存
+4. **コーディング用モデル**を選んで保存（llama-server が再起動します）
 
 手入力のモデル ID や URL からの pull はしません。ローカルファイル選択のみです。
+
+#### コンテキスト長（ctx）
+
+ctx は **運用パターン**（S16 の歯車 → 設定 → 運用パターン）が決めます。パターンを適用すると、ctx が変わるときだけ llama-server を再起動します。
+
+| パターン | ctx |
+|----------|-----|
+| 軽快 | 32768（32k） |
+| **標準（既定）** | 65536（64k） |
+| 深掘り | 131072（128k） |
+
+S11 では 2048〜262144（最大 256k）を手動で選べますが、次にパターンを選び直す／ワークスペースの系統（小説＝文章）が切り替わるまで残る一時的な上書きです。256k は推奨しません。
 
 #### モデルの目安
 
@@ -138,7 +155,11 @@ build/macos/Build/Products/Release/lmcode.app
 
 ### 3. （任意）Dart／Flutter SDK パス
 
-Dart 入力中補完を使う場合、エンジン設定（S11）で SDK パスを指定できます。空欄なら `PATH` から `dart` を探索します。
+Dart 入力中補完・Flutter 自動検証を使う場合、エンジン設定（S11）で SDK パスを指定できます。空欄なら `PATH` から `dart`／`flutter` を探索します。
+
+### 4. （任意）Web 取得のプロキシ
+
+社内ネットワーク等で外向き HTTPS（docs／URL 取得）にプロキシが必要な場合は、エンジン設定（S11）の「Web 取得（プロキシ）」で方式（環境変数／使わない／手動）を指定できます。
 
 ---
 
@@ -146,10 +167,11 @@ Dart 入力中補完を使う場合、エンジン設定（S11）で SDK パス�
 
 1. アプリ起動 → **フォルダを開く**（Flutter 以外のプロジェクトも可）
 2. 中央エディタで閲覧・手編集。下部でターミナル（必要なら）
-3. 右の Agent に依頼を書く  
-   - 自動実行 OFF: 変更案は適用／却下を人手で行う（新規ファイルは作成承認）  
-   - 自動実行 ON: Update／Add を自動適用。Flutter では続けて analyze／test
+3. 右の Agent に依頼を書く（入力欄下の **＋** で補助を重ねられます。送信は ⌘Enter／Ctrl+Enter）  
+   - 自動実行 OFF（既定）: 変更案は **エディタに適用 → Keep／Undo** を人手で行う（新規ファイルは作成承認）  
+   - 自動実行 ON: Update（仮適用）／Add（作成）を自動で書く。Flutter では続けて analyze／test
 4. モデルやポートの変更は **エンジン設定** → 保存（llama-server 再起動）
+5. 思考・自動実行・Web 参照のオン／オフ、運用パターン、表示（外観・配色・フォント）は **歯車（設定）**
 
 推奨ウィンドウ目安: 幅 1280 × 高さ 800 以上。
 
@@ -161,11 +183,14 @@ Dart 入力中補完を使う場合、エンジン設定（S11）で SDK パス�
 ~/Documents/LMCode/
 ├── local_llm/
 │   └── models/          … 取り込んだ GGUF
-└── coding_assist/       … 会話・ワークスペースメタなど
+└── coding_assist/       … index.json（直近 WS・フォルダ展開・スレッド一覧）
+    ├── threads/         … 会話スレッド（{id}.json。メッセージがあるものだけ）
+    └── memos/           … 上流メモ（端末内。{ws}.json）
 ```
 
-ソースの正本は、S16 で開いた **ユーザーのプロジェクトフォルダ** 側です。  
-アンインストールしても上記 `LMCode/` やワークスペースは自動では消しません。
+- 設定（表示・運用パターン・ハーネス・Web 参照 ON/OFF・モデル／ポート等）は端末の `SharedPreferences` に保存します。
+- ソースの正本は、S16 で開いた **ユーザーのプロジェクトフォルダ** 側です。
+- アンインストールしても上記 `LMCode/` やワークスペースは自動では消しません。
 
 ---
 
@@ -196,7 +221,10 @@ Swift 補完は macOS のみ。Dart 補完・Agent・ターミナル・RAM 表�
 | Agent が送れない／応答しない | ローカル LLM ON、GGUF 追加済み、`llama-server` 起動、ポート 8080、Ollama 停止 |
 | `llama-server` が見つからない | `brew install llama.cpp`、または `~/Documents/LMCode/local_llm/llama-server` に配置 |
 | モデル追加後も一覧に出ない | アプリ再起動。MTP 下書き係（`mtp-*.gguf`）は一覧に出ない仕様 |
-| Dart 補完が出ない | S11 の SDK パス、または `which dart`／Flutter SDK |
+| コンテキストが足りない／途中で止まる | 歯車の運用パターンを **深掘り**（128k）へ。または Agent ヘッダの **圧縮**／新規会話 |
+| 設定した ctx が戻る | ctx は運用パターンが決める。S11 での手動変更は、次のパターン選択／系統切替で上書きされる |
+| Dart 補完・Flutter 自動検証が動かない | S11 の SDK パス、または `which dart`／`which flutter`（Flutter SDK の `bin`） |
+| Web 参照が失敗する | 歯車の「版付きライブラリ docs」「URL からページを取得」が ON か、ネット接続／プロキシ（S11） |
 | Windows で `llama-server` が見つからない | `%USERPROFILE%\Documents\LMCode\local_llm\llama-server.exe` を配置 |
 
 ---
@@ -206,11 +234,15 @@ Swift 補完は macOS のみ。Dart 補完・Agent・ターミナル・RAM 表�
 ```text
 lmcode/
 ├── lib/                 … Flutter アプリ本体
+│   ├── core/            … テーマ・ネットワーク（Web 取得のプロキシ）等
 │   └── features/
-│       ├── coding_assist/   … S16
+│       ├── coding_assist/   … S16／S17（エディタ・Agent・ターミナル・運用パターン）
 │       ├── api_settings/    … S11／S11a
-│       └── generative_ai/   … llama-server 起動・クライアント
+│       ├── generative_ai/   … llama-server／Strata 起動・クライアント
+│       ├── drive/           … LMCode フォルダ規約（local_llm／coding_assist）
+│       └── oss_licenses/    … OSS ライセンス表示
 ├── macos/ / windows/    … デスクトップランナー
+├── test/                … 単体テスト
 ├── document/            … 設計・配布ドキュメント（正本）
 └── pubspec.yaml
 ```
@@ -224,7 +256,8 @@ lmcode/
 | 1 | [`document/基本設計/00_概要とスコープ.md`](document/基本設計/00_概要とスコープ.md) | スコープ |
 | 2 | [`document/詳細設計/画面/00_画面一覧と遷移.md`](document/詳細設計/画面/00_画面一覧と遷移.md) | 画面マップ |
 | 3 | [`document/詳細設計/画面/S16_コーディングアシスト.md`](document/詳細設計/画面/S16_コーディングアシスト.md) | 主機能 |
-| 4 | [`document/詳細設計/画面/S11_エンジン設定.md`](document/詳細設計/画面/S11_エンジン設定.md) | LLM／SDK 設定 |
+| 4 | [`document/詳細設計/画面/S11_エンジン設定.md`](document/詳細設計/画面/S11_エンジン設定.md) | LLM／SDK／プロキシ設定 |
+| 5 | [`document/詳細設計/画面/S17_カスタムプロンプト.md`](document/詳細設計/画面/S17_カスタムプロンプト.md) | Agent プロンプトの上書き |
 | — | [`document/基本設計/10_クライアント実運用と運用パターン_実装方針.md`](document/基本設計/10_クライアント実運用と運用パターン_実装方針.md) | 実運用・運用パターン |
 | — | [`document/基本設計/12_方向再整備_実施状況.md`](document/基本設計/12_方向再整備_実施状況.md) | 再整備の進捗一覧 |
 | — | [`document/配布方法/`](document/配布方法/) | mac／Windows 配布メモ |
@@ -236,6 +269,7 @@ lmcode/
 ```bash
 flutter pub get
 flutter analyze
+flutter test
 flutter run -d macos
 flutter build macos --release
 ```
@@ -265,7 +299,7 @@ limitations under the License.
 
 - アプリ内の **設定 → OSSライセンス**（またはエンジン設定の同ボタン）で、依存パッケージとサイドカー（llama.cpp）の条文も確認できます。
 - 本リポジトリに **GGUF モデルは含まれません**。モデルの権利・利用条件は各配布元に従ってください。
-- 生成 AI は **localhost の llama-server** を前提とします。外部公開しないでください。
+- 生成 AI は **localhost の llama-server**（または Strata）を前提とします。外部公開しないでください。
 
 ---
 

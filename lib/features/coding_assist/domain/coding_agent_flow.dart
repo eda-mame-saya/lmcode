@@ -128,7 +128,11 @@ class CodingAgentFlowInput {
     this.ragDepthLabel = '',
     this.communitySearch = false,
     this.failDrivenWeb = false,
+    this.screenDesignLabel,
   });
+
+  /// 罫線でUIを考えるの前提。例: `S03 新規`／`S01 ログイン 修正`。決まっていなければ null。
+  final String? screenDesignLabel;
 
   final List<CodingPromptAction> actions;
   final String draft;
@@ -205,6 +209,9 @@ abstract final class CodingAgentFlow {
   static CodingAgentFlowPreview build(CodingAgentFlowInput i) {
     final a = i.actions.toSet();
     final draft = i.draft.trim();
+    if (a.contains(CodingPromptAction.wireframeUi)) {
+      return _buildWireframe(i, draft);
+    }
     final isFlutter = i.kind == CodingWorkspaceKind.flutter;
     final kindLabel = CodingWorkspaceKindDetect.displayLabel(i.kind);
 
@@ -584,6 +591,78 @@ abstract final class CodingAgentFlow {
       steps: List.unmodifiable(steps),
       loop: loop,
       endings: List.unmodifiable(endings),
+      notes: List.unmodifiable(notes),
+      assumptions: List.unmodifiable(assumptions),
+    );
+  }
+
+  /// 罫線でUIを考える。ソースは変えず、画面設計フォルダへの保存を提案する。
+  static CodingAgentFlowPreview _buildWireframe(
+    CodingAgentFlowInput i,
+    String draft,
+  ) {
+    final picked = [for (final action in i.actions) action.shortLabel];
+    final sendParts = <String>[
+      if (draft.isNotEmpty) '「${_clip(draft, 36)}」',
+      if (i.hasAttachments) '添付あり',
+      if (picked.isNotEmpty) '＋: ${picked.join('・')}',
+    ];
+    final steps = <CodingFlowStep>[
+      const CodingFlowStep(
+        CodingFlowStepKind.read,
+        '画面設計を確認',
+        detail:
+            'document/画面設計/ を調べ、新規か修正かと画面ID をアプリが決める。'
+            'ID が明示の形でないときは確認ダイアログ',
+      ),
+      CodingFlowStep(
+        CodingFlowStepKind.send,
+        '指示を送信',
+        detail: sendParts.isEmpty ? '（入力なし）' : sendParts.join('　'),
+      ),
+      CodingFlowStep(
+        CodingFlowStepKind.generate,
+        '下絵を出力',
+        detail:
+            'ツールは実行せず、ソースも出しません（最大 ${i.maxRounds} 往復）。'
+            '形が欠けたときだけ1回書き直し',
+      ),
+      CodingFlowStep(
+        i.autoApply ? CodingFlowStepKind.apply : CodingFlowStepKind.manual,
+        i.autoApply ? '画面設計を自動保存' : '保存カードを確認して「保存」を押す',
+        detail: i.autoApply
+            ? '画面ファイルと画面一覧を書く。修正は上書き保存'
+            : '人の操作。押すまでファイルは作られません',
+      ),
+    ];
+    final notes = <String>[
+      if (draft.isEmpty && !i.hasAttachments) '入力が空です。画面の説明か、罫線の下絵を入力してください。',
+      '次の送信を始めると、未処理のカードは破棄されます。',
+    ];
+    final assumptions = <String>[
+      '自動実行 ${i.autoApply ? 'ON' : 'OFF'}',
+      CodingWorkspaceKindDetect.displayLabel(i.kind),
+      if (i.patternLabel.isNotEmpty) i.patternLabel,
+      '往復 最大 ${i.maxRounds}',
+      i.screenDesignLabel ?? '画面ID: 送信時に決定',
+    ];
+    return CodingAgentFlowPreview(
+      headline: '罫線で画面の下絵を出し、画面設計フォルダへの保存を提案します。ソースは変わりません。',
+      verdict: const CodingFlowVerdict(
+        writes: CodingFlowWrites.none,
+        writesMaybe: false,
+        verifies: CodingFlowVerifies.none,
+        autoFixSets: 0,
+      ),
+      steps: List.unmodifiable(steps),
+      loop: null,
+      endings: const [
+        CodingFlowEnding(
+          CodingFlowEndingKind.success,
+          '下絵を回答して終了',
+          detail: '下絵と保存カードをチャットに残す。analyze／test は走りません',
+        ),
+      ],
       notes: List.unmodifiable(notes),
       assumptions: List.unmodifiable(assumptions),
     );

@@ -1,6 +1,9 @@
 import '../../domain/coding_custom_prompt_id.dart';
 import '../../domain/coding_custom_prompts.dart';
+import '../../domain/coding_patch_prompt.dart';
 import '../../domain/coding_prompt_action.dart';
+import '../../domain/coding_prompt_priority.dart';
+import '../../domain/coding_read_prompt.dart';
 import '../../domain/coding_url_fetch.dart';
 import '../../domain/coding_workspace_kind.dart';
 import '../../domain/entities/coding_assist_entities.dart';
@@ -162,87 +165,50 @@ String codingAssistErrorAnalyzePrompt(
             : CodingWorkspaceKindDetect.flutterRegressionTestRuleBuiltIn)
       : '';
   final investigate = bodiesSupplied
-      ? '2. 行番号は渡された本文の1行目から数える。渡したファイルだけを直す。一覧に無いパスは書かない。read_file・list_dir・grep・不足: は書かない。'
+      ? '2. 行番号は渡された本文の1行目から数える。渡したファイルだけを直す。一覧に無いパスは書かない。${CodingReadPrompt.forbidAll}'
       : omitReadFile
       ? '''
-2. 行番号は渡された本文の1行目から数える。read_file・list_dir・grep は書かない。足りないファイルはツールにせず、次の形だけを書く:
+2. 行番号は渡された本文の1行目から数える。${CodingReadPrompt.forbidReadFile}
+不足: の書き方（この形だけ）:
 不足:
 $shortageExample'''
       : '2. 必要なら list_dir または grep または read_file で該当箇所を確認する（推測で直さない）';
   final unknown = bodiesSupplied
-      ? '渡した本文で直せないときは、そのファイルの Patch を出さない。渡していないパスは書かない。推測 Patch は出さない。'
+      ? '渡した本文で直せないときは、そのファイルの Patch を出さず、直せない理由を1〜2行の文章で書く。渡していないパスは書かない。推測 Patch は出さない。'
       : omitReadFile
-      ? 'エラーが特定できないときだけ、不足: と相対パスだけを書く。read_file・list_dir・grep は書かない。推測 Patch は出さない。'
+      ? 'エラーが特定できないときだけ、不足: と相対パスだけを書く。推測 Patch は出さない。'
       : 'エラーが特定できないときだけ、追加調査の tool 呼び出しに留め、推測 Patch は出さない。';
   final autoReads = bodiesSupplied
-      ? '\n渡した本文だけで Patch を書く。list_dir・grep・read_file・不足: は書かない。文法エラーだけの修正ではテスト Patch を出さない。'
-      : omitReadFile
       ? (samples.usesFlutterTests
-            ? '\n自動実行中は、上の list_dir・grep も read_file も書かない。test/ のパスは渡された本文から決める。本文に無ければ 不足: と相対パスだけを書く。'
-            : '\n自動実行中は、上の list_dir・grep も read_file も書かない。本文に無ければ 不足: と相対パスだけを書く。')
+            ? '\n渡した本文だけで Patch を書く。テストの配置も渡された本文から決める。上のテスト規則にある list_dir・grep は、この送信では使わない。文法エラーだけの修正ではテスト Patch を出さない。'
+            : '\n渡した本文だけで Patch を書く。文法エラーだけの修正ではテスト Patch を出さない。')
+      : omitReadFile && samples.usesFlutterTests
+      ? '\ntest/ のパスは、渡された本文か list_dir・grep の結果から決める。テストの本文が要るときは 不足: と相対パスだけを書く。'
       : '';
   final builtIn =
       '''
-【エラー解析の指示・最優先で厳守】
-貼り付けたビルド／実行エラーの原因を調べ、**修正案は必ず UI カード用の Begin/End Patch 形式だけ**で出す。
-説明だけで終わらない。Markdown の ``` コードブロックや「こう直してください」だけの文章修正はカードにならないため禁止。
+【エラー解析の指示】
+貼り付けたビルド／実行エラーの原因を調べ、**修正案は UI カード用の Begin/End Patch 形式だけ**で出す。
+説明だけで終わらない。Markdown の ``` コードブロックや「こう直してください」だけの文章修正はカードにならない。
 
 手順:
 1. エラー文言からファイルパス・行番号・シンボル名を読み取る
 $investigate
 3. 原因を日本語で短く（2〜4行）書く
-4. 続けて修正 Patch を出す（形式は下記のみ。1文字でも崩すとカードが出ない）
+4. 続けて修正 Patch を出す（形式は下記のみ。形式が崩れるとカードが出ない）
 
-【A】既存の修正（文脈行＋-／+。行番号は使わない）:
-*** Begin Patch
-*** Update File: ${samples.updateFile}
-@@
- void caller() {
--  doOld();
-+  doNew();
- }
-*** End Patch
-
-【B】新規の挿入（**位置必須**。前後の文脈でクラス／関数を示す）:
-*** Begin Patch
-*** Update File: ${samples.updateFile}
-@@
- void existing() {}
-+
-+void bar() {
-+  doSomething();
-+}
-*** End Patch
-
-文脈が付けられないときだけ例外で `挿入行: N`（1-based）＋`+` のみ可。
-**文脈も挿入行も無い `+` だけの提案は禁止**（アプリにカーソル挿入は無い。使えない）。
+${CodingPatchPrompt.updateExamples(samples.updateFile)}
 
 【C】新規ファイルが必要なときだけ:
-配置先: ${samples.addFile}
-*** Begin Patch
-*** Add File: ${samples.addFile}
-@@
-+...
-*** End Patch
+${CodingPatchPrompt.addFileExample(samples.addFile)}
 
-正解の条件（すべて満たす）:
-- 必ず *** Begin Patch と *** End Patch で囲む（End の閉じ忘れ禁止。Update File または Add File 行だけでは不可）
-- 既存修正: **消す行は必ず `-`**、追加は `+`。直前・直後の文脈行（先頭スペース、各2〜3行）。${omitReadFile ? '渡された本文' : 'read_file の本文'}と完全一致。`-` を文脈行にして省略しない
-- **`置換範囲:` は書かない**（行番号は誤りやすい。アプリは本文一致で適用する）
-- 新規挿入: **位置必須**。前後文脈（入れ先のクラス／直前メソッド等）＋`+`。文脈不可のときだけ `挿入行: N`
-- パスはワークスペース相対。*** Update File: または *** Add File: を省略しない
-- @@ は1 Patch に1回だけ。離れた箇所は Patch を分ける
-- Markdown のコードフェンス（```）でパッチを包まない
+${CodingPatchPrompt.rules(bodyName: omitReadFile || bodiesSupplied ? CodingPatchPrompt.bodyFromSupplied : CodingPatchPrompt.bodyFromReadFile)}
 
-禁止（1つでもしたらやり直し）:
-- 修正案を文章や通常のコードブロックだけで出す（カードにならない）
-- Begin/End Patch・Update File・Add File の省略や別形式（diff -u、unified diff のみ等）
-- *** End Patch を付けない
-- クラス全体・ファイル全文の再掲
-- `置換範囲:` を書く（行番号指定は禁止）
-- 既存修正なのに `-` を省略する（削除行が出なくなる）
-- 「修正しました」だけで Patch を出さない
-- 新規挿入で前後文脈も `挿入行:` も付けない（位置不明の `+` だけ）
+${CodingPromptPriority.selfCheck([
+    ...CodingPatchPrompt.checkItems(),
+    '修正案が文章や通常のコードブロックだけで、Patch が無い（「修正しました」だけを含む）',
+    'diff -u や unified diff など、Begin/End Patch 以外の形式を使っている',
+  ])}
 
 $unknown
 
@@ -290,49 +256,38 @@ String codingAssistExpectFileOutputPrompt(
             ? CodingWorkspaceKindDetect.flutterRegressionTestRule
             : CodingWorkspaceKindDetect.flutterRegressionTestRuleBuiltIn)
       : '';
-  final otherLanguageBan = samples.usesFlutterTests
-      ? ''
-      : '- lib/ や test/ や pubspec.yaml や *_test.dart は Flutter 用なので使わない\n';
   final builtIn =
       '''
-【新規ソース提案の指示・最優先で厳守】
+【新規ソース提案の指示】
 この依頼では新規ソースファイルの作成案を期待します。
 **パスは推測で決めない。** 既存のフォルダ構成を確認してから、どこに作るかを決める。
 作成先は必ずワークスペースルートからの相対パスで明示する（ファイル名だけは不可）。
 
-配置の決め方（Patch を出す前に必ず実施）:
+配置の決め方（Patch を出す前に実施）:
 1. list_dir または grep で、依頼に近い既存コードの置き場所を調べる（例: $searchHint）
 2. そのプロジェクトの慣習に合わせた**ディレクトリ付き**相対パスを選ぶ（例: `${samples.addFile}`）
 3. 同名／類似名が既にあるか確認し、衝突や重複配置を避ける
 4. Patch の直前に必ず1行で書く: `配置先: ${samples.addFile}`（このパスと Add File 行を一致させる）
 5. 必要なら続けて短い日本語1行で「なぜそのパスか」を書く
+${CodingReadPrompt.searchOnlyWhenAllowed}
 
 形式（この形だけ）:
-配置先: ${samples.addFile}
-*** Begin Patch
-*** Add File: ${samples.addFile}
-@@
-+1行目
-+2行目
-*** End Patch
+${CodingPatchPrompt.addFileExample(samples.addFile)}
 
-必須:
-- 必ず *** Begin Patch と *** End Patch で囲む（Add File 行だけでは不可）
-- *** Add File: の後ろはディレクトリを含むワークスペース相対パス（`/` を含む）。ファイル名だけは禁止
-- パスは常にワークスペースルート基準。直前の list_dir のカレントや開いているファイルからの相対にはしない
-- 説明用の記号名・大文字連結名・括弧付きラベルをパスに入れない
-- 新規は + 行のみ（文脈行や - 行は不要）
-- Markdown のコードフェンスでパッチを包まない
+${CodingPatchPrompt.rules(update: false)}
+
+この指示だけの条件:
 - 既存ソースの修正は「修正ソース提案を期待」を使う
 - 文書だけの作成・修正は「ドキュメント作成を期待」「修正ドキュメント提案を期待」を使う
 
-禁止:
-- 構成を見ずに ${samples.addFile} の例をそのまま使う、または適当なパスへ置く
-- ${samples.layoutHint}を無視した配置
-- **UI の左メニュー選択位置・開いているタブの場所を、作成先の根拠にしない**（依頼と既存構成だけで決める）
-- `${samples.bareName}` のようにディレクトリ無しのパス
-- list_dir したフォルダをカレント扱いして短いパスだけ書く
-$otherLanguageBan
+${CodingPromptPriority.selfCheck([
+    ...CodingPatchPrompt.checkItems(update: false),
+    '構成を見ずに ${samples.addFile} の例をそのまま使っている、または適当なパスに置いている',
+    '${samples.layoutHint}を無視した配置になっている',
+    if (!samples.usesFlutterTests)
+      'Flutter 用の lib/・test/・pubspec.yaml・*_test.dart を使っている',
+  ])}
+
 $regression
 ''';
   final rules = _customOr(
@@ -385,7 +340,7 @@ String codingAssistTaskDecomposePrompt(
       : '- テスト用ファイルを別タスクにするのは、このワークスペースに既存のテスト配置があるときだけ。Flutter の test/ に合わせない';
   final builtIn =
       '''
-【タスク分解の指示・最優先で厳守】
+【タスク分解の指示】
 与えられた依頼を、あとで一つずつ実行できる小さなタスクに分解して提示してください。
 ローカル LLM はまとめて頼むと精度が落ちるため、**クラウド向けより細かく・詳細に**分けることが目的です。粗すぎる分解は不可。
 各タスクに「どのファイルで・何をするか」が無いとローカル LLM が混乱するため、**対象パスは必須**。
@@ -393,13 +348,15 @@ String codingAssistTaskDecomposePrompt(
 最初に、この分解が何を達成するためのタスクなのかを書いてください。実行タスクのリストより前です。
 実行手順の羅列だけで始めない。
 
-粒度の目安（厳守）:
-- 「画面を作る」「API を実装する」のような大きい塊は禁止。さらに分割する
+粒度の目安:
+- 「画面を作る」「API を実装する」のような大きい塊は、さらに分割する
 - 1タスク＝ファイル1つへの1種類の作業、または関数／メソッド1つの追加・修正、または設定1項目、までに落とす
-- 調査（どのファイルを見るか）・作成・修正・接続・表示 を別タスクにする
-- 迷ったら分割する（タスク数が多くてよい。5個未満にまとめない）
+- 作業の種類（新規作成・既存修正・設定）やファイルが違えば、別タスクにする
+- 調査だけのタスクは、対象ファイルが依頼文から分からないときだけ書く
+- タスクの数は、依頼に必要な作業の数で決める。1つで済む依頼は1タスクでよい。数をそろえるために、依頼に無い調査・接続・表示確認を足さない
+- 1タスクに2種類以上の作業が混ざるか迷ったときは、分割する
 
-必須（各タスクに必ず含める）:
+各タスクに含めること:
 - **どのファイルで**: ディレクトリ付きのワークスペース相対パスを明示（例: `${samples.addFile}`。ファイル名だけは不可）
 - **何をするか**: そのファイルでの具体的な作業を1〜2文（関数名や画面要素が分かれば書く）
 - 新規作成なら「（新規）相対パス」、既存修正なら「（既存）相対パス」と書く
@@ -410,13 +367,14 @@ $testTask
 - 「適切に対応」など曖昧な表現は不可
 - 依存がある場合は順序だけで示す
 
-禁止（1つでもしたらやり直し）:
-- 対象ファイルパスの無いタスク
-- ファイル名だけのパス（例: `${samples.bareName}`）や、UI メニュー選択位置を前提にした曖昧な場所指定
-- 粗い大項目のまま（例: 「モデルと UI を実装する」を1タスクにまとめる）
-- ソースコード・コード例・パッチ・Begin/End Patch の提示
-- ファイル全文や差分の提示
-- 実装そのもの／ツール呼び出し／ファイル読取（分解の提示だけ行う）
+${CodingPromptPriority.selfCheck([
+    '対象ファイルパスの無いタスクがある',
+    'ファイル名だけのパス（例: `${samples.bareName}`）や、UI メニュー選択位置を前提にした曖昧な場所指定がある',
+    '「モデルと UI を実装する」のように、粗い大項目を1タスクにまとめている',
+    '依頼に必要の無い調査・接続・表示確認のタスクを、数を増やすために足している',
+    'ソースコード、コード例、パッチ、ファイル全文、差分が入っている',
+    'ツール呼び出しやファイル読取をしている（分解の提示だけを行う）',
+  ])}
 
 出力形式（この形だけ）:
 目的: （この依頼が達成したいこと。1〜2文。手順は書かない）
@@ -425,7 +383,7 @@ $testTask
 2. （新規|既存）相対パス — 何をするか
 3. …
 
-例:
+例（2件は件数の目安ではない）:
 目的: Todo の追加と一覧表示ができるようにする。
 
 1. （新規）${samples.addFile} — そのファイルに、依頼の中の一つの型または画面を定義する
@@ -443,21 +401,131 @@ $testTask
   return '$body\n\n$rules'.trim();
 }
 
+/// 「罫線でUIを考える」用。画面の下絵を罫線で1枚出す。ソースもパッチも書かない。
+///
+/// 画面ID・一覧・修正対象は、アプリが前処理で本文の先頭側へ添える。
+/// 出力は `codingParseScreenDesignReply` が読む。見出しの綴りを変えない。
+String codingAssistWireframeUiPrompt(String draft, {bool applyCustom = true}) {
+  const builtIn = '''
+【罫線UIの指示】
+画面の下絵を罫線で出してください。ソースもパッチも書きません。ファイルも読みません。
+
+入力:
+- 文に ┌┐└┘├┤┬┴┼│─ があるときは、その図が下絵です。文章で頼まれた変更だけ反映する
+- 罫線が無いときは、文章から下絵を1枚起こす
+- 添付は、画面に何があるかの参考です。コードは写さない
+- 【画面一覧】と【修正対象の画面設計】は、アプリが渡した現状です。読み直さない
+- 【画面ID】は、アプリが決めた値をそのまま書く。自分で採番しない
+
+枠に使ってよい文字は次だけです。
+┌ ┐ └ ┘ ├ ┤ ┬ ┴ ┼ │ ─
+ボタンは [ラベル]。一行入力は [____]（アンダースコア4個以上）。
+絵文字、╔ ═ ║、斜線の絵は使わない。
+横幅は半角で40文字前後。日本語の字幅は数えない。各行は │ で始まり │ で終わる。
+
+出力はこの順だけ。前置きを書かない。ツール呼び出し（```tool）と Begin/End Patch は書かない。
+画面ID: （渡された値）
+画面: （名前。1行）
+役割: （画面一覧に載せる短い説明。1行）
+目的: （1文）
+
+```text
+┌──────────────┐
+│ …            │
+└──────────────┘
+```
+
+領域:
+1. （領域名） — （何を置くか）
+
+遷移:
+- （元の画面ID）→（先の画面ID）: （条件）。この画面が絡むものだけ。書いてよい画面IDは、【画面一覧】にあるものと、【画面ID】（この画面自身）だけ。矢印は → を使う。無ければ「なし」
+
+未確定:
+- （人が決めること。無ければ「なし」）
+
+図は1枚。ユーザーが空・エラーなど状態の違いを頼んだときだけ、最大3枚。各図の直前に「状態:」を1行置く。
+領域番号は、図の上から読んだ順と一致させる。図に無い要素を領域へ足さない。
+文章にあり図に置けなかったものは「未確定」へ1行で書く。
+
+状態を増やす例（ユーザーが「通常とエラー」と書いたとき）:
+画面ID: S01
+画面: ログイン
+役割: メールとパスワードで入る
+目的: メールとパスワードで入れる
+
+状態: 通常
+```text
+┌──────────────┐
+│ ログイン     │
+│ [____]       │
+│ [____]       │
+│ [入る]       │
+└──────────────┘
+```
+
+状態: エラー
+```text
+┌──────────────┐
+│ ログイン     │
+│ [____]       │
+│ [____]       │
+│ 入れません   │
+│ [入る]       │
+└──────────────┘
+```
+
+領域:
+1. 画面名 — 表示テキスト
+2. メール — 一行入力
+3. パスワード — 一行入力
+4. エラー — エラーのときだけ出す文言
+5. 入る — ボタン
+
+遷移:
+- S01→S02: ログイン成功
+
+未確定:
+- なし
+''';
+  final rules = _customOr(
+    CodingCustomPromptId.wireframeUi,
+    builtIn,
+    applyCustom: applyCustom,
+  );
+  final body = draft.trim();
+  if (body.isEmpty) return rules.trim();
+  return '$body\n\n$rules'.trim();
+}
+
+/// 罫線でUIを考えるターンで、system の末尾に足す。ツールと Patch を止める。
+const codingWireframeSystemSuffix = '''
+【このターンの規則】
+ツールは使わない。read_file・list_dir・grep・fetch_library_docs・fetch_url を呼ばない。
+Begin/End Patch は書かない。ソースコードも書かない。
+指示された形式の文章と罫線の下絵だけで答える。
+''';
+
+/// ＋メニュー「罫線でUIを考える」の説明。
+const codingAssistWireframeUiHint =
+    '文章か罫線から、画面の下絵を罫線で出します。ソースは書きません。画面設計フォルダに残せます。';
+
 /// 「ドキュメント作成を期待」ボタン用。文書の新規ファイルだけを出し、検証は走らせない。
 String codingAssistExpectDocumentCreatePrompt(
   String draft, {
   bool applyCustom = true,
 }) {
-  const builtIn = '''
-【ドキュメント作成の指示・最優先で厳守】
+  final builtIn = '''
+【ドキュメント作成の指示】
 この依頼では文書の新規作成だけを期待します。
 ソース、テスト、設定ファイルは出さない。この送信のあと flutter analyze と flutter test は走らない。
 
-配置の決め方（Patch を出す前に必ず実施）:
+配置の決め方（Patch を出す前に実施）:
 1. list_dir または grep で、既存の文書の置き場所を調べる（例: document/ 配下の同種の Markdown）
 2. その並びの慣習に合わせたディレクトリ付き相対パスを選ぶ（例: `document/notes/example.md`）
 3. 同名が既にあるか確認し、衝突を避ける
 4. Patch の直前に必ず1行で書く: `配置先: document/.../file.md`（このパスと Add File 行を一致させる）
+${CodingReadPrompt.searchOnlyWhenAllowed}
 
 形式（この形だけ）:
 配置先: document/notes/example.md
@@ -468,20 +536,16 @@ String codingAssistExpectDocumentCreatePrompt(
 +本文
 *** End Patch
 
-必須:
-- 必ず *** Begin Patch と *** End Patch で囲む
-- *** Add File: の後ろはディレクトリを含むワークスペース相対パス（`/` を含む）
-- パスは常にワークスペースルート基準。メニュー選択位置や開いているタブは根拠にしない
-- 新規は + 行のみ（文脈行や - 行は不要）
-- 中身は Markdown などの文書。Dart やソースの実装にしない
-- Markdown のコードフェンスでパッチを包まない
+${CodingPatchPrompt.rules(update: false)}
 
-禁止:
-- lib/ や test/ へのソース、*_test.dart、pubspec.yaml の変更
-- 回帰テストの追加
-- 既存文書の修正（それは「修正ドキュメント提案を期待」）
-- 関数単位の Update File
-- ファイル名だけのパス
+この指示だけの条件:
+- 中身は Markdown などの文書。Dart やソースの実装にしない
+
+${CodingPromptPriority.selfCheck([
+    ...CodingPatchPrompt.checkItems(update: false),
+    'lib/ や test/ へのソース、*_test.dart、pubspec.yaml の変更、または回帰テストが入っている',
+    '既存文書の修正になっている（それは「修正ドキュメント提案を期待」）',
+  ])}
 ''';
   final rules = _customOr(
     CodingCustomPromptId.expectDocumentCreate,
@@ -498,8 +562,8 @@ String codingAssistExpectDocumentEditPrompt(
   String draft, {
   bool applyCustom = true,
 }) {
-  const builtIn = '''
-【ドキュメント修正の指示・最優先で厳守】
+  final builtIn = '''
+【ドキュメント修正の指示】
 既存の文書を、節または連続する範囲で直します。関数単位ではありません。
 ソース、テスト、設定ファイルは出さない。この送信のあと flutter analyze と flutter test は走らない。
 
@@ -525,27 +589,16 @@ String codingAssistExpectDocumentEditPrompt(
 +本文
 *** End Patch
 
-文脈が付けられないときだけ例外で `挿入行: N`（1-based）＋`+` のみ可。
-**文脈も挿入行も無い `+` だけの提案は禁止**（アプリにカーソル挿入は無い）。
+${CodingPatchPrompt.rules(add: false)}
 
-正解の条件（すべて満たす）:
-- 必ず *** Begin Patch と *** End Patch で囲む（End の閉じ忘れ禁止）
-- 1 Patch = 直す範囲1つ。離れた節は Begin/End Patch を分ける
-- 既存修正: **消す行は必ず `-`**、追加は `+`。前後の文脈行（先頭スペース）。read_file の本文と完全一致。`-` を文脈行にして省略しない
-- **`置換範囲:` は書かない**（アプリは本文一致で適用する）
-- 新しい節: **位置必須**。前後文脈＋`+`。文脈不可のときだけ `挿入行: N`
-- パスはワークスペース相対。Update File を使う
+この指示だけの条件:
 - 文書の文言だけを変える。ソースの実装に書き換えない
-- Markdown のコードフェンスでパッチを包まない
 
-禁止（1つでもしたらやり直し）:
-- *** End Patch を付けない
-- ファイル全文の再掲
-- lib/、test/、*_test.dart、pubspec.yaml、回帰テスト
-- Add File（新規文書は「ドキュメント作成を期待」）
-- `置換範囲:` を書く（行番号指定は禁止）
-- 既存修正なのに `-` を省略する（削除行が出なくなる）
-- 新しい節で前後文脈も `挿入行:` も付けない
+${CodingPromptPriority.selfCheck([
+    ...CodingPatchPrompt.checkItems(add: false),
+    'lib/、test/、*_test.dart、pubspec.yaml、回帰テストに触れている',
+    'Add File を使っている（新規文書は「ドキュメント作成を期待」）',
+  ])}
 ''';
   final rules = _customOr(
     CodingCustomPromptId.expectDocumentEdit,
@@ -583,60 +636,22 @@ String codingAssistExpectFixProposalPrompt(
             ? CodingWorkspaceKindDetect.flutterRegressionTestRule
             : CodingWorkspaceKindDetect.flutterRegressionTestRuleBuiltIn)
       : '';
-  final otherLanguageBan = samples.usesFlutterTests
-      ? ''
-      : '- lib/ や test/ や pubspec.yaml は Flutter 用なので使わない\n';
   final builtIn =
       '''
-【修正ソース提案の指示・最優先で厳守】
+【修正ソース提案の指示】
 既存修正は **前後の文脈行＋`-`／`+`** で出す。アプリは本文一致で適用する。
-**行番号の `置換範囲:` は書かない**（誤りやすいため禁止）。
 
-【A】既存の修正（文脈行＋-／+）:
-*** Begin Patch
-*** Update File: ${samples.updateFile}
-@@
- void caller() {
--  doOld();
-+  doNew();
- }
-*** End Patch
+${CodingPatchPrompt.updateExamples(samples.updateFile)}
 
-【B】新規の挿入（**位置必須**。前後の文脈でクラス／関数を示す）:
-*** Begin Patch
-*** Update File: ${samples.updateFile}
-@@
- void existing() {}
-+
-+void bar() {
-+  doSomething();
-+}
-*** End Patch
+${CodingPatchPrompt.rules(add: false)}
 
-文脈が付けられないときだけ例外で `挿入行: N`（1-based）＋`+` のみ可。
-**文脈も挿入行も無い `+` だけの提案は禁止**（アプリにカーソル挿入は無い。使えない）。
+${CodingPromptPriority.selfCheck([
+    ...CodingPatchPrompt.checkItems(add: false),
+    '既存ファイルの修正に Add File を使っている（Add File は新規ファイル用。形式は「新規ソース提案を期待」に従う）',
+    '「適当な場所」「末尾付近」だけの曖昧な位置指定がある',
+    if (!samples.usesFlutterTests) 'Flutter 用の lib/・test/・pubspec.yaml を使っている',
+  ])}
 
-正解の条件（すべて満たす）:
-- 必ず *** Begin Patch と *** End Patch で囲む（End の閉じ忘れ禁止）
-- 1 Patch = まとめて直す1箇所。離れた箇所は Begin/End Patch を分ける
-- 既存修正: **消す行は必ず `-`**、追加は `+`。直前・直後の文脈行（先頭スペース、各2〜3行）。read_file の本文と完全一致。`-` を文脈行にして省略しない
-- **`置換範囲:` は書かない**
-- 新規追加: **位置必須**。前後文脈（入れ先のクラス／直前メソッド等）＋`+`。Update File を使う（Add File は新規ファイル用）。文脈不可のときだけ `挿入行: N`
-- @@ は1 Patch に1回だけ
-- パスはワークスペース相対
-- トップレベル定数・フィールドのみも同様
-
-禁止（1つでもしたらやり直し）:
-- *** End Patch を付けない
-- クラス全体・ファイル全文の再掲
-- `置換範囲:` を書く（行番号指定は禁止）
-- 既存修正なのに `-` を省略する（削除行が出なくなる）
-- 「適当な場所」「末尾付近」だけの曖昧指定
-- 新規挿入で前後文脈も `挿入行:` も付けない（位置不明の `+` だけ）
-- @@ を2回以上
-- Add File／Markdown の ``` でパッチを包む
-- Begin/End や Update File の省略
-$otherLanguageBan
 $regression
 ''';
   final rules = _customOr(
@@ -688,12 +703,12 @@ String codingAssistReproduceErrorPrompt(
       : '既存のテスト配置に合わせ、単体で実行・確認できる最小コードにする';
   final builtIn =
       '''
-【エラーの再現・最優先で厳守】
+【エラーの再現】
 貼り付けたエラーを、**本番コードを直す前に**、単体で再現できる最小コードとして test 配下に作る。
 ローカル LLM はいきなり本番修正すると外れやすい。まずは再現環境を作り、そこで試行錯誤する。
 
 このターンの成果物:
-- **Add File のみ**（必要なら複数。いずれも再現用）。本番の lib／src 等への Update／修正 Patch は禁止
+- **Add File のみ**（必要なら複数。いずれも再現用）。本番の lib／src 等への Update／修正 Patch は出さない
 - 配置の目安: `$testPath`（既存の test 構成があればそれに合わせる。list_dir で確認）
 - $testHint
 
@@ -705,18 +720,15 @@ String codingAssistReproduceErrorPrompt(
 5. 実行方法を日本語で1〜3行（例: `flutter test test/repro/error_repro_test.dart`）
 
 必須形式:
-配置先: $testPath
-*** Begin Patch
-*** Add File: $testPath
-@@
-+...
-*** End Patch
+${CodingPatchPrompt.addFileExample(testPath)}
 
-禁止:
-- このターンで本番ソースの Update File／修正 Patch
-- 「直しました」だけで再現コードが無いこと
-- Markdown のコードフェンスだけでソースを出すこと（カードにならない）
-- ファイル名だけのパス（ディレクトリ必須）
+${CodingPatchPrompt.rules(update: false)}
+
+${CodingPromptPriority.selfCheck([
+    ...CodingPatchPrompt.checkItems(update: false),
+    '本番ソースの Update File や修正 Patch が入っている',
+    '「直しました」だけで再現コードが無い、または Markdown のコードフェンスだけでソースを出している（カードにならない）',
+  ])}
 
 次のターン以降（人がテストを回したあと、または続きの依頼）:
 - 再現が安定するまで test/repro 側を直してよい
@@ -763,10 +775,13 @@ String codingAssistFetchLatestDocsPrompt(
   String draft, {
   bool applyCustom = true,
 }) {
-  const builtIn = '''
-【最新情報の取得・調査・最優先で厳守】
-学習データや記憶だけで答えず、**必ず先に** `fetch_library_docs` で版付き docs を取ってから調査・回答する。
-任意ではなく必須。1回も呼ばずに結論や Patch を出してはいけない。
+  final builtIn = '''
+【最新情報の取得・調査】
+学習データや記憶だけで答えず、**先に** `fetch_library_docs` で版付き docs を取ってから調査・回答する。
+ローカルのコード（hover や依存の実体）を見ても直らないことが多いので、Web の docs を先に取る。
+この指示があるときは、ローカルのコードだけで足りそうでも1回は呼ぶ（system の説明より、この指示を取る）。
+docs は、使用中の版（lock／package_config の版。`version` を指定したときはその版）の説明。
+結論と Patch は、fetch_library_docs の結果が返ってから出す。
 
 手順:
 1. 依頼から関係するライブラリ／パッケージ名を特定する（複数なら主要なものを最大3つ）
@@ -774,12 +789,18 @@ String codingAssistFetchLatestDocsPrompt(
 ```tool
 {"name":"fetch_library_docs","args":{"library":"パッケージ名","query":"調べたいこと"}}
 ```
-3. tool 結果の `source` / `version` / `url` を根拠にする。取れなかったらその旨を短く書き、hover / go_to_definition で補う
-4. そのあと通常の調査（list_dir / read_file / シンボルツール）と、同時に適用中の他の＋の完了形へ進む
+3. tool 結果の `source` / `version` / `url` を根拠にする。取れなかった、またはツールが使えない旨が返ったときは、その旨を回答に1行で書き、hover / go_to_definition で続ける
+4. docs で分かった使い方が、使用中の版に存在するかを hover / go_to_definition で確認する（シグネチャ、引数名、戻り値）。確認できなければ、その旨を回答に書く
+5. そのあと通常の調査（list_dir / read_file / シンボルツール）を行い、同時に適用中の他の＋の成果物（Patch、タスクなど）を出す
 
 注意:
-- シグネチャの事実は hover / go_to_definition を正とする。docs は説明・使い方の補強
+- 使い方・設定・エラーの原因の根拠は docs を先に取る。ただし、コードが通るかの事実（シグネチャの有無）は hover / go_to_definition を正とする。食い違うときは hover を取り、食い違いを回答に1行で書く
 - ソース全文をネットに送る内容にしない（library・version・短い query のみ）
+
+${CodingPromptPriority.selfCheck([
+    'fetch_library_docs を1回も呼ばないまま、結論や Patch を出している',
+    'docs で取れなかったのに、取れたような書き方をしている',
+  ])}
 ''';
   final rules = _customOr(
     CodingCustomPromptId.fetchLatestDocs,
@@ -793,7 +814,7 @@ String codingAssistFetchLatestDocsPrompt(
 
 /// ＋メニュー「最新の情報を取得して調査」の説明。
 const codingAssistFetchLatestDocsHint =
-    '押すと適用（もう一度で解除）。送信時に fetch_library_docs を必ず先に呼ぶ指示を付けます。歯車の「版付きライブラリ docs」が OFF のときは使えません。';
+    '押すと適用（もう一度で解除）。送信時に、使用中の版のライブラリ docs を Web から先に取り、そのあと hover などで確かめる指示を付けます。歯車の「版付きライブラリ docs」が OFF のときは使えません。';
 
 /// 「URL を読んで調査」用。fetch_url を必須にする。
 String codingAssistFetchUrlInvestigatePrompt(
@@ -801,10 +822,10 @@ String codingAssistFetchUrlInvestigatePrompt(
   bool applyCustom = true,
 }) {
   final builtIn = '''
-【URL を読んで調査・最優先で厳守】
+【URL を読んで調査】
 ブラウザ等で人が選んだページを根拠にする。学習データや記憶だけで結論を出さない。
-**必ず先に** 依頼文中の http(s) URL に対して `fetch_url` を呼んでから調査・回答する。
-任意ではなく必須。1回も呼ばずに結論や Patch を出してはいけない。
+**先に** 依頼文中の http(s) URL に対して `fetch_url` を呼んでから調査・回答する。
+結論と Patch は、fetch_url の結果が返ってから出す。ただし URL が無いとき、または上限を超えた URL は、下の手順1・4に従う。
 
 手順:
 1. 依頼文から URL を拾う（最大 $codingUrlFetchMaxUrlsPerTurn 件。無いときは「URL を貼ってください」と短く返す）
@@ -814,11 +835,17 @@ String codingAssistFetchUrlInvestigatePrompt(
 ```
 3. tool 結果の url／title／本文を根拠にし、回答に引用 URL を含める
 4. 取れなかったらその旨を短く書き、ローカル調査や（使えるなら）fetch_library_docs で補う
-5. そのあと通常の調査と、同時に適用中の他の＋の完了形へ進む
+5. そのあと通常の調査を行い、同時に適用中の他の＋の成果物（Patch、タスクなど）を出す
 
 注意:
 - 自分で URL を推測・発明して取得しない。ページ内リンクの自動巡回もしない
 - ソース全文をネットに送る内容にしない（取得するのは公開 URL の本文のみ）
+- 上限を超えた URL は取得しない。読めなかった URL があることを回答に1行で書く
+
+${CodingPromptPriority.selfCheck([
+    '依頼文に URL があるのに、fetch_url を1回も呼ばないまま、結論や Patch を出している',
+    '依頼文に無い URL を取得している',
+  ])}
 ''';
   final rules = _customOr(
     CodingCustomPromptId.fetchUrlInvestigate,
@@ -843,8 +870,8 @@ String codingAssistTaskEvaluatePrompt(
   String tasks, {
   bool applyCustom = true,
 }) {
-  const builtIn = '''
-【タスク評価の指示・最優先で厳守】
+  final builtIn = '''
+【タスク評価の指示】
 これはタスクを出した会話の続きではありません。下のタスク案を、初めて見るものとして評価してください。
 同じ流れで出した側が「問題ない」とまとめるのを避けるため、別の会話に移しています。
 元の依頼文は渡していません。何のための分解かは、タスク案の先頭にある「目的:」を正としてください。
@@ -857,7 +884,7 @@ String codingAssistTaskEvaluatePrompt(
 - Flutter の振る舞いを変えるのに、対応する test/ の *_test.dart が別タスクに無いか
 - 目的と関係のないタスク
 
-必須:
+判定のしかた:
 - 「問題なし」「このままでよい」の一言だけで終えない
 - 添付に無い実装を想像して、足りていることにしない
 - 問題が無い観点は、何を確認して問題が無かったかを1行で書く
@@ -875,10 +902,11 @@ String codingAssistTaskEvaluatePrompt(
 判定が「このまま」のときは「直し後のタスク: なし」。
 要修正のときは、実行できる粒度でタスクを書き直す。
 
-禁止:
-- ソースコード・パッチ・Begin/End Patch
-- 実装そのもの
-- 元の依頼文の再構成
+${CodingPromptPriority.selfCheck([
+    'ソースコード、パッチ、Begin/End Patch、実装そのものが入っている',
+    '元の依頼文を再構成している',
+    '指摘が「問題なし」の一言だけで、確認した内容が書かれていない',
+  ])}
 ''';
   final rules = _customOr(
     CodingCustomPromptId.taskEvaluate,
@@ -936,7 +964,10 @@ String codingAssistApplyPromptActions(
         text,
         kind: kind,
       ),
-      CodingPromptAction.concise => codingAssistConcisePrompt(text),
+      CodingPromptAction.concise =>
+        applied.contains(CodingPromptAction.wireframeUi)
+            ? '${codingAssistConcisePrompt(text)}\n図の行は削らず、領域の説明だけを短くしてください。'
+            : codingAssistConcisePrompt(text),
       CodingPromptAction.expectFileOutput => codingAssistExpectFileOutputPrompt(
         text,
         kind: kind,
@@ -959,6 +990,7 @@ String codingAssistApplyPromptActions(
         text,
         kind: kind,
       ),
+      CodingPromptAction.wireframeUi => codingAssistWireframeUiPrompt(text),
       CodingPromptAction.taskEvaluate => text,
       CodingPromptAction.runFlutterVerify => codingAssistRunFlutterVerifyPrompt(
         text,

@@ -248,12 +248,47 @@ final class _PatchHunk {
     required this.newLines,
     required this.deletedLines,
     required this.insertedLines,
+    required this.ops,
   });
 
   final List<String> oldLines;
   final List<String> newLines;
   final List<String> deletedLines;
   final List<String> insertedLines;
+
+  /// 行の並びのまま。`kind` は ' '（文脈）／'-'（削除）／'+'（追加）。
+  final List<({String kind, String text})> ops;
+}
+
+/// 適用に失敗した理由の種類。
+enum CodingPatchFailureKind {
+  /// `-` も `+` も1行も無い（本文を写しただけ）。
+  noChanges,
+
+  /// `-` 行や文脈行が、現状のファイルに無い。
+  linesMissing,
+
+  /// 文脈行が複数箇所に一致して、位置が決まらない。
+  ambiguous,
+
+  /// 各行は現状にあるが、連続した並びになっていない。
+  notContiguous,
+
+  /// `+` だけで、位置を決める文脈行が無い。
+  noContext,
+}
+
+/// 適用に失敗した理由。[summary] はカード向けの1行、[detail] は再提案の指示に載せる文。
+final class CodingPatchFailure {
+  const CodingPatchFailure({
+    required this.kind,
+    required this.summary,
+    required this.detail,
+  });
+
+  final CodingPatchFailureKind kind;
+  final String summary;
+  final String detail;
 }
 
 /// Begin/End Patch 内の -/+ 行から置換を行う。
@@ -751,13 +786,193 @@ abstract final class CodingPatchApplier {
     }
 
     // 全体をコンテキスト込みでインデント無視
-    return _applyByLines(
+    final loose = _applyByLines(
       base,
       oldText,
       newText,
       ignoreTrailingWs: true,
       ignoreLeadingWs: true,
     );
+    if (loose != null) return loose;
+
+    // 最後の手段: 行の中の連続空白も1つにそろえて探す。
+    // Markdown の `*   項目` を `* 項目` に詰めて書くモデルへの対策。
+    return _applyHunkCollapsedWs(base, hunk);
+  }
+
+  static final _wsRun = RegExp(r'\s+');
+
+  /// 行頭・行末の空白を落とし、行の中の連続空白を1つにする。
+  static String _collapse(String s) => s.trim().replaceAll(_wsRun, ' ');
+
+  /// [oldLines] が空白をそろえて連続して一致する開始位置（0始まり）。
+  static List<int> _collapsedMatchStarts(
+    List<String> baseLines,
+    List<String> oldLines,
+  ) {
+    final starts = <int>[];
+    if (oldLines.isEmpty || baseLines.length < oldLines.length) return starts;
+    final needle = [for (final line in oldLines) _collapse(line)];
+    final hay = [for (final line in baseLines) _collapse(line)];
+    for (var i = 0; i <= hay.length - needle.length; i++) {
+      var match = true;
+      for (var j = 0; j < needle.length; j++) {
+        if (hay[i + j] != needle[j]) {
+          match = false;
+          break;
+        }
+      }
+      if (match) starts.add(i);
+    }
+    return starts;
+  }
+
+  /// 空白をそろえて一意に当たるときだけ適用する。
+  ///
+  /// 文脈行はファイル側の原文を残し、`-` 行だけを `+` 行に置き換える。
+  /// `+` 行が削除した行の並べ替えだけのときは、その行の原文（元の空白）を使う。
+  static String? _applyHunkCollapsedWs(String base, _PatchHunk hunk) {
+    final oldOps = [
+      for (final op in hunk.ops)
+        if (op.kind != '+') op,
+    ];
+    if (oldOps.isEmpty) return null;
+    if (!oldOps.any((op) => _collapse(op.text).isNotEmpty)) return null;
+
+    final baseLines = base.split('\n');
+    final starts = _collapsedMatchStarts(baseLines, [
+      for (final op in oldOps) op.text,
+    ]);
+    if (starts.length != 1) return null;
+    final at = starts.single;
+
+    final deletedOriginal = <String, String>{};
+    var pos = at;
+    for (final op in hunk.ops) {
+      if (op.kind == '+') continue;
+      if (op.kind == '-') {
+        deletedOriginal.putIfAbsent(_collapse(op.text), () => baseLines[pos]);
+      }
+      pos++;
+    }
+
+    final replaced = <String>[];
+    pos = at;
+    for (final op in hunk.ops) {
+      if (op.kind == '+') {
+        replaced.add(deletedOriginal[_collapse(op.text)] ?? op.text);
+      } else {
+        if (op.kind == ' ') replaced.add(baseLines[pos]);
+        pos++;
+      }
+    }
+    return [
+      ...baseLines.sublist(0, at),
+      ...replaced,
+      ...baseLines.sublist(at + oldOps.length),
+    ].join('\n');
+  }
+
+  /// 適用に失敗した提案が、すでに現状へ反映されているか。
+  ///
+  /// どの hunk も、文脈行＋`+` 行の並びが、空白をそろえて現状に連続してある。
+  /// 純粋な削除だけの hunk は判定できないので false。
+  static bool isAlreadyApplied({
+    required String baseContent,
+    required CodingProposedPatch patch,
+  }) {
+    if (patch.isAddFile) return false;
+    final hunks = _parseHunks(patch.rawDiff);
+    if (hunks.isEmpty) return false;
+    final baseLines = baseContent.replaceAll('\r\n', '\n').split('\n');
+    for (final hunk in hunks) {
+      if (!hunk.insertedLines.any((line) => _collapse(line).isNotEmpty)) {
+        return false;
+      }
+      if (_collapsedMatchStarts(baseLines, hunk.newLines).isEmpty) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// [applyDetailed] が失敗したときの理由。Add File と、理由を特定できないときは null。
+  static CodingPatchFailure? diagnoseFailure({
+    required String baseContent,
+    required CodingProposedPatch patch,
+  }) {
+    if (patch.isAddFile || patch.rawDiff.trim().isEmpty) return null;
+    final hunks = _parseHunks(patch.rawDiff);
+    if (hunks.isEmpty) {
+      return const CodingPatchFailure(
+        kind: CodingPatchFailureKind.noChanges,
+        summary: '変更行（- と +）が1行も無い',
+        detail:
+            '提案に - 行も + 行もありません。本文をそのまま写しても変更になりません。'
+            '変更しない行は先頭スペース、消す行は -、足す行は + にして、'
+            '変更したい行だけを - と + の対で書く。',
+      );
+    }
+
+    var current = baseContent.replaceAll('\r\n', '\n');
+    for (var index = 0; index < hunks.length; index++) {
+      final hunk = hunks[index];
+      final next = _applyHunk(current, hunk);
+      if (next != null) {
+        current = next;
+        continue;
+      }
+      final label = hunks.length > 1 ? 'Patch の ${index + 1} か所目' : 'この Patch';
+      final oldLines = [
+        for (final op in hunk.ops)
+          if (op.kind != '+') op.text,
+      ];
+      if (oldLines.every((line) => _collapse(line).isEmpty)) {
+        return CodingPatchFailure(
+          kind: CodingPatchFailureKind.noContext,
+          summary: '+ だけで、位置を決める文脈行が無い',
+          detail:
+              '$label は + だけで、位置を決める文脈行がありません。'
+              '入れる場所の前後の現状の行を、先頭スペースの文脈行として付ける。',
+        );
+      }
+      final baseLines = current.split('\n');
+      final known = {for (final line in baseLines) _collapse(line)};
+      final missing = [
+        for (final line in oldLines)
+          if (_collapse(line).isNotEmpty && !known.contains(_collapse(line)))
+            line,
+      ];
+      if (missing.isNotEmpty) {
+        final shown = missing.take(3).map((line) => '  「${line.trim()}」').join('\n');
+        final more = missing.length > 3 ? '\n  ほか ${missing.length - 3} 行' : '';
+        return CodingPatchFailure(
+          kind: CodingPatchFailureKind.linesMissing,
+          summary: '- 行や文脈行が現状に無い（${missing.length} 行）',
+          detail:
+              '$label の次の行が、現状に存在しません:\n$shown$more\n'
+              '現状の行をそのままコピーして - 行と文脈行に使う。言い換えや要約をしない。',
+        );
+      }
+      final starts = _collapsedMatchStarts(baseLines, oldLines);
+      if (starts.length > 1) {
+        return CodingPatchFailure(
+          kind: CodingPatchFailureKind.ambiguous,
+          summary: '文脈行が ${starts.length} か所に一致して、位置が決まらない',
+          detail:
+              '$label の文脈行は、現状の ${starts.length} か所に一致します。'
+              'その箇所にしか無い行（見出し、固有の名前を含む行）を、前後の文脈行に加える。',
+        );
+      }
+      return CodingPatchFailure(
+        kind: CodingPatchFailureKind.notContiguous,
+        summary: '各行は現状にあるが、連続した並びになっていない',
+        detail:
+            '$label の行は、現状にはあるものの、連続した並びになっていません。'
+            '途中の行を省略せず、現状の連続した行を、順番どおりに写す。',
+      );
+    }
+    return null;
   }
 
   static bool _sameLines(List<String> a, List<String> b) {
@@ -940,6 +1155,7 @@ abstract final class CodingPatchApplier {
     final newLines = <String>[];
     final deletedLines = <String>[];
     final insertedLines = <String>[];
+    final ops = <({String kind, String text})>[];
     var sawChange = false;
 
     for (final line in lines) {
@@ -947,24 +1163,29 @@ abstract final class CodingPatchApplier {
         final body = line.substring(1);
         oldLines.add(body);
         deletedLines.add(body);
+        ops.add((kind: '-', text: body));
         sawChange = true;
       } else if (line.startsWith('+')) {
         final body = line.substring(1);
         newLines.add(body);
         insertedLines.add(body);
+        ops.add((kind: '+', text: body));
         sawChange = true;
       } else if (line.startsWith(' ')) {
         final body = line.substring(1);
         oldLines.add(body);
         newLines.add(body);
+        ops.add((kind: ' ', text: body));
       } else if (line.isEmpty) {
         // 空行は文脈
         oldLines.add('');
         newLines.add('');
+        ops.add((kind: ' ', text: ''));
       } else {
         // LLM が文脈行の先頭スペースを省略したケース
         oldLines.add(line);
         newLines.add(line);
+        ops.add((kind: ' ', text: line));
       }
     }
 
@@ -975,6 +1196,7 @@ abstract final class CodingPatchApplier {
       newLines: newLines,
       deletedLines: deletedLines,
       insertedLines: insertedLines,
+      ops: ops,
     );
   }
 

@@ -1,6 +1,6 @@
 # DATA：端末内設定（SharedPreferences 等）
 
-最終更新: 2026-10-27  
+最終更新: 2026-11-30  
 上位: [README.md](./README.md)、S11／S16、IF  
 実装: `ApiSettingsLocalDataSource`／`CustomLlmModelsLocalDataSource` 等
 
@@ -35,7 +35,7 @@
 | `local_llm_port` | int | 既定 `8080` |
 | `local_llm_coding_model_id` | string | **コーディング用** 組み込み ID |
 | `local_llm_coding_custom_model_id` / `_label` / `_gguf_file` | string | コーディング用カスタム |
-| `local_llm_coding_context_size` | int | 既定 **131072（128k）**。UI 上限 262144（256k） |
+| `local_llm_coding_context_size` | int | 保存の初期値 **131072（128k）**。初回起動で運用パターン（コーディング標準＝**65536**）が展開され上書きされる。パターン: 32768／65536／131072。UI 上限 262144（256k）。S16 §2.5.0 |
 | `local_llm_coding_thinking_enabled` | bool | 既定 false |
 | `local_llm_coding_auto_apply_patches` | bool | S16「Agent自動実行」。既定 **false** |
 | `coding_ui_font_menu` | double | S16 メニュー部。既定 **12**（10〜22） |
@@ -66,6 +66,7 @@
 
 | 日付 | 内容 |
 |------|------|
+| 2026-11-30 | `local_llm_coding_context_size` の注記を運用パターン展開に追随 |
 | 2026-11-29 | `app_theme_preset`（配色系統）・`app_theme_high_contrast` を追加 |
 | 2026-11-06 | `coding_custom_prompts`（S17）を追加 |
 | 2026-10-27 | `app_color_overrides_light`／`_dark`（個別色カスタム）を追加 |

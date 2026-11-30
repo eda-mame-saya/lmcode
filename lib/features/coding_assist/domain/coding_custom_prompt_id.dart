@@ -72,6 +72,9 @@ enum CodingCustomPromptId {
   /// ＋ タスク分解。
   taskDecompose,
 
+  /// ＋ 罫線でUIを考える。
+  wireframeUi,
+
   /// タスク評価（別会話）。
   taskEvaluate,
 
@@ -111,6 +114,7 @@ enum CodingCustomPromptId {
         fetchLatestDocs ||
         fetchUrlInvestigate ||
         taskDecompose ||
+        wireframeUi ||
         taskEvaluate ||
         runFlutterVerify =>
           CodingCustomPromptCategory.action,
@@ -146,6 +150,7 @@ enum CodingCustomPromptId {
         fetchLatestDocs => '最新の情報を取得して調査',
         fetchUrlInvestigate => 'URL を読んで調査',
         taskDecompose => 'タスク分解',
+        wireframeUi => '罫線でUIを考える',
         taskEvaluate => 'タスク評価',
         runFlutterVerify => 'テストを実行',
         flutterVerifyReport => '検証結果の報告',
@@ -179,6 +184,7 @@ enum CodingCustomPromptId {
         fetchLatestDocs => '＋「最新の情報を取得して調査」の指示（fetch_library_docs 必須）。',
         fetchUrlInvestigate => '＋「URL を読んで調査」の指示（fetch_url 必須）。',
         taskDecompose => '＋「タスク分解」の指示。',
+        wireframeUi => '＋「罫線でUIを考える」の指示。',
         taskEvaluate => 'タスク評価用の別会話指示。',
         runFlutterVerify => '＋「テストを実行」の指示。',
         flutterVerifyReport => 'analyze／test 実行後の報告依頼。',

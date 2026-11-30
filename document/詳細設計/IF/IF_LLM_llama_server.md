@@ -1,6 +1,6 @@
 # IF：llama-server（ローカル LLM）
 
-最終更新: 2026-10-27  
+最終更新: 2026-11-30  
 上位: [README.md](./README.md)、`document/基本設計/01_システム構成.md`  
 画面: **S11／S11a**（設定・モデル追加）・**S16**（コーディングアシスト）
 
@@ -35,8 +35,7 @@
 | 論理名 | 責務 |
 |--------|------|
 | `GenerativeAiGateway`／S16 Agent 層 | プロンプト組み立て・tool ループ・結果整形の入口 |
-| `LocalLlmClient`（目標） | `/v1/chat/completions` 呼び出し（stream／非 stream） |
-| `OllamaClient`（過渡） | 現行実装。移行注記参照 |
+| `LocalLlmClient` | `/v1/chat/completions` 呼び出し（stream／非 stream） |
 | `llama-server` | 単一プロセス。モデル／ctx／thinking は起動引数 |
 
 ---
@@ -247,14 +246,13 @@ PoC 参照: `document/llama_cpp調査/poc/`（`start_server.sh` の引数を起�
 
 ---
 
-## 9. Ollama 移行注記（過渡）
+## 9. Ollama 移行注記
 
 | 項目 | 内容 |
 |------|------|
 | 正本 | 本ファイルの **llama-server OpenAI 互換** |
-| 過渡 | 現行 `OllamaClient`（`/api/chat` 等）が残っていてよい |
-| 移行方針 | `LocalLlmClient` を本 IF に合わせ、`GenerativeAiGateway` から差し替え |
-| IF 文書 | Ollama 固有エンドポイントは仕様化しない。互換レイヤは「同じアプリ責務を一時的に別 URL で満たす」程度 |
+| 実装 | `LocalLlmClient`（`/v1/chat/completions`）。旧 `OllamaClient`（`/api/chat`）は削除済み |
+| IF 文書 | Ollama 固有エンドポイントは仕様化しない |
 
 S11 から Ollama／Gemini UI は出さない（画面詳細どおり）。
 

@@ -120,6 +120,8 @@ abstract final class CodingCustomPromptDefaults {
           kind: kind,
           applyCustom: false,
         );
+      case CodingCustomPromptId.wireframeUi:
+        return codingAssistWireframeUiPrompt('', applyCustom: false);
       case CodingCustomPromptId.taskEvaluate:
         return codingAssistTaskEvaluatePrompt('', applyCustom: false);
       case CodingCustomPromptId.runFlutterVerify:

@@ -194,6 +194,13 @@ class _AgentPromptActionsRow extends StatelessWidget {
             ),
             _menuItem(
               context,
+              action: CodingPromptAction.wireframeUi,
+              hint: codingAssistWireframeUiHint,
+              isFavorite: favoriteSet.contains(CodingPromptAction.wireframeUi),
+              isApplied: appliedSet.contains(CodingPromptAction.wireframeUi),
+            ),
+            _menuItem(
+              context,
               action: CodingPromptAction.taskEvaluate,
               hint: codingAssistTaskEvaluateHint,
               enabled: taskEvaluateEnabled,
@@ -309,11 +316,11 @@ class _AgentPromptActionsRow extends StatelessWidget {
             const SizedBox(width: 4),
             IconButton(
               tooltip: isFavorite ? 'お気に入り解除' : 'お気に入り登録（最大4）',
-                onPressed: () {
-                  Navigator.of(
-                    context,
-                  ).pop(_AgentPromptMenuToggleFavorite(action));
-                },
+              onPressed: () {
+                Navigator.of(
+                  context,
+                ).pop(_AgentPromptMenuToggleFavorite(action));
+              },
               icon: Icon(
                 isFavorite ? Icons.star : Icons.star_border,
                 size: 18,

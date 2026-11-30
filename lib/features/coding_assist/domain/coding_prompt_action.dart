@@ -12,6 +12,7 @@ enum CodingPromptAction {
   fetchLatestDocs,
   fetchUrlInvestigate,
   taskDecompose,
+  wireframeUi,
   taskEvaluate,
   runFlutterVerify;
 
@@ -35,6 +36,7 @@ enum CodingPromptAction {
     fetchLatestDocs => '最新',
     fetchUrlInvestigate => 'URL',
     taskDecompose => '分解',
+    wireframeUi => '下絵',
     taskEvaluate => '評価',
     runFlutterVerify => 'テスト',
   };
@@ -53,6 +55,7 @@ enum CodingPromptAction {
     fetchLatestDocs => '最新の情報を取得して調査',
     fetchUrlInvestigate => 'URL を読んで調査',
     taskDecompose => 'タスク分解',
+    wireframeUi => '罫線でUIを考える',
     taskEvaluate => 'タスク評価',
     runFlutterVerify => 'テストを実行',
   };
@@ -89,12 +92,33 @@ enum CodingPromptAction {
     _ => false,
   };
 
+  /// 罫線で画面の下絵を出す＋と同時に残せない＋（S16 設計「罫線UI」§2.1）。
+  ///
+  /// 残せるのは簡潔に表示と選択範囲付与だけ。パッチを求める＋、出力の形が別の＋、
+  /// 回答前のツール呼び出しを必須にする＋、テスト実行は外れる。
+  bool get conflictsWithWireframeUi => switch (this) {
+    errorAnalyze ||
+    reproduceError ||
+    expectFileOutput ||
+    expectFixProposal ||
+    expectDocumentCreate ||
+    expectDocumentEdit ||
+    programAnalyze ||
+    taskDecompose ||
+    fetchLatestDocs ||
+    fetchUrlInvestigate ||
+    runFlutterVerify => true,
+    _ => false,
+  };
+
   /// 文書だけの＋なら、書き込み後の flutter analyze／test は走らせない。
   ///
   /// 新規ソース・修正ソース・エラー解析・テスト実行が同時なら検証する。
   /// 「エラーの再現」だけのときは再現用テストを残すため検証ループに入らない。
   static bool skipsFlutterVerify(Iterable<CodingPromptAction> actions) {
     final set = actions.toSet();
+    // 下絵はソースを変えない。検証は走らせない。
+    if (set.contains(wireframeUi)) return true;
     if (set.contains(reproduceError) &&
         !set.contains(expectFileOutput) &&
         !set.contains(expectFixProposal) &&
@@ -116,6 +140,7 @@ enum CodingPromptAction {
   /// エラー解析は、最初の指示では他の補助と同時に付けない。
   /// エラーの再現は、エラー解析・本番の即時修正期待と同時に付けない。
   /// タスク分解と、ソース／文書の出力期待も同時に付けない。
+  /// 罫線でUIを考えるは、簡潔と選択範囲付与以外と同時に付けない。
   /// 後から押した方がもう一方を外す。
   static CodingPromptToggle toggleApplied({
     required List<CodingPromptAction> current,
@@ -162,6 +187,17 @@ enum CodingPromptAction {
     } else if (action.conflictsWithTaskDecompose) {
       if (next.remove(CodingPromptAction.taskDecompose)) {
         removed.add(CodingPromptAction.taskDecompose);
+      }
+    }
+    if (action == CodingPromptAction.wireframeUi) {
+      for (final other in values) {
+        if (other.conflictsWithWireframeUi && next.remove(other)) {
+          if (!removed.contains(other)) removed.add(other);
+        }
+      }
+    } else if (action.conflictsWithWireframeUi) {
+      if (next.remove(CodingPromptAction.wireframeUi)) {
+        removed.add(CodingPromptAction.wireframeUi);
       }
     }
     next.add(action);

@@ -1,3 +1,4 @@
+import 'coding_completion_prompt.dart';
 import 'coding_editor_file_link.dart';
 import 'coding_fence_parser.dart';
 import 'coding_generation_repeat.dart';
@@ -370,7 +371,7 @@ tool フェンスの中身を呼び出しとして読めなかったため、ツ
 ```tool
 {"name":"read_file","args":{"path":"相対/パス"}}
 ```
-説明文で言い直さない。ツールが要らないなら、ツールを書かずに依頼を完了する。'''
+説明文で言い直さない。${CodingCompletionPrompt.sufficient}'''
       .trim();
 }
 
@@ -684,9 +685,9 @@ final class CodingToolLedger {
 String codingToolLedgerNextHint({required bool omitReadFile}) {
   return omitReadFile
       ? 'ファイルの本文が要るなら、ツールにせず「不足:」の次の行に相対パスだけを書く。'
-            '足りているなら、ツールを書かずに依頼を完了する。'
+            '${CodingCompletionPrompt.sufficient}'
       : 'ヒットしたファイルの中身が要るなら read_file で開く。'
-            '足りているなら、ツールを書かずに依頼を完了する。';
+            '${CodingCompletionPrompt.sufficient}';
 }
 
 /// 調査が進まないまま止めたとき、会話に残す案内（自動実行 OFF）。

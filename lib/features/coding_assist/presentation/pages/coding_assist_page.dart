@@ -33,6 +33,7 @@ import '../../domain/coding_agent_flow.dart';
 import '../../domain/coding_agent_progress.dart';
 import '../../domain/coding_pattern.dart';
 import '../../domain/coding_retrieve_policy.dart';
+import '../../domain/coding_screen_design_card.dart';
 import '../../domain/coding_dart_definition.dart';
 import '../../domain/coding_editor_file_link.dart';
 import '../../domain/coding_editor_split.dart';
@@ -81,6 +82,7 @@ part '../widget/coding_assist_editor_pane.dart';
 part '../widget/coding_assist_file_tree.dart';
 part '../widget/coding_assist_patch_card.dart';
 part '../widget/coding_assist_prompt_actions.dart';
+part '../widget/coding_assist_screen_design_card.dart';
 part '../widget/coding_assist_status_bar.dart';
 part '../widget/coding_assist_toolbar.dart';
 part '../widget/coding_novel_keywords_pane.dart';
@@ -815,6 +817,7 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
       },
       listenWhen: (p, c) =>
           (p.errorMessage != c.errorMessage && c.errorMessage != null) ||
+          p.screenDesignQuestion != c.screenDesignQuestion ||
           p.activeTabPath != c.activeTabPath ||
           // 手入力の本文更新では sync しない（IME 巻き戻し防止）。
           // タブ構成の変化とディスク等からの押し込み（editorBufferEpoch）だけ見る。
@@ -841,6 +844,18 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
             text: state.draft,
             selection: TextSelection.collapsed(offset: state.draft.length),
           );
+        }
+        final question = state.screenDesignQuestion;
+        if (question != null && !_screenDesignDialogOpen) {
+          _screenDesignDialogOpen = true;
+          final bloc = context.read<CodingAssistBloc>();
+          // ignore: discarded_futures
+          _showScreenDesignQuestionDialog(context, question).then((answer) {
+            _screenDesignDialogOpen = false;
+            bloc.add(
+              answer ?? const CodingAssistScreenDesignAnswered(cancel: true),
+            );
+          });
         }
         final err = state.errorMessage;
         if (err != null) {

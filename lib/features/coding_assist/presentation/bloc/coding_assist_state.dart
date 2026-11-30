@@ -11,6 +11,7 @@ import '../../domain/coding_novel_settings.dart';
 import '../../domain/coding_pattern.dart';
 import '../../domain/coding_patch.dart';
 import '../../domain/coding_prompt_action.dart';
+import '../../domain/coding_screen_design_card.dart';
 import '../../domain/coding_ui_font_sizes.dart';
 import '../../domain/coding_workspace_scan.dart';
 import '../../domain/entities/coding_assist_entities.dart';
@@ -66,6 +67,8 @@ final class CodingAssistState extends Equatable {
     this.workspaceStatusMessage,
     this.errorMessage,
     this.pendingPatches = const [],
+    this.screenDesignCards = const [],
+    this.screenDesignQuestion,
     this.attachedSelection,
     this.attachedOpenFiles = const [],
     this.attachedFolderStructures = const [],
@@ -186,6 +189,12 @@ final class CodingAssistState extends Equatable {
   final String? workspaceStatusMessage;
   final String? errorMessage;
   final List<CodingProposedPatch> pendingPatches;
+
+  /// 罫線でUIを考えるの保存カード（S16 設計「罫線UI」§6.1）。
+  final List<CodingScreenDesignCard> screenDesignCards;
+
+  /// 送信前に人へ聞く、新規か修正かの確認（S16 設計 §5.3）。なければ null。
+  final CodingScreenDesignQuestion? screenDesignQuestion;
   final CodingAttachedSelection? attachedSelection;
 
   /// 送信前の開いているファイル取り込み（S13 添付と同様。下書きには書かない）。
@@ -250,6 +259,10 @@ final class CodingAssistState extends Equatable {
     if (warningLevel == CodingContextWarningLevel.block) return false;
     if (draft.trim().isNotEmpty) return true;
     if (appliedPromptActions.contains(CodingPromptAction.runFlutterVerify)) {
+      return true;
+    }
+    // 罫線でUIを考えるは、空でも押せる。送信ハンドラが案内を出して止める。
+    if (appliedPromptActions.contains(CodingPromptAction.wireframeUi)) {
       return true;
     }
     // 入力空でも取り込み／選択範囲／フォルダ構造があれば送信可
@@ -346,6 +359,9 @@ final class CodingAssistState extends Equatable {
     String? workspaceStatusMessage,
     String? errorMessage,
     List<CodingProposedPatch>? pendingPatches,
+    List<CodingScreenDesignCard>? screenDesignCards,
+    CodingScreenDesignQuestion? screenDesignQuestion,
+    bool clearScreenDesignQuestion = false,
     CodingAttachedSelection? attachedSelection,
     List<CodingAttachedOpenFile>? attachedOpenFiles,
     List<CodingAttachedFolderStructure>? attachedFolderStructures,
@@ -455,6 +471,10 @@ final class CodingAssistState extends Equatable {
           : (workspaceStatusMessage ?? this.workspaceStatusMessage),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       pendingPatches: pendingPatches ?? this.pendingPatches,
+      screenDesignCards: screenDesignCards ?? this.screenDesignCards,
+      screenDesignQuestion: clearScreenDesignQuestion
+          ? null
+          : (screenDesignQuestion ?? this.screenDesignQuestion),
       attachedSelection: clearAttachedSelection
           ? null
           : (attachedSelection ?? this.attachedSelection),
@@ -551,6 +571,8 @@ final class CodingAssistState extends Equatable {
           '${p.stagedAfterContent?.hashCode ?? 0}:'
           '${p.stagedKeptHunks}',
     ),
+    screenDesignCards,
+    screenDesignQuestion,
     attachedSelection?.relativePath,
     attachedSelection?.startLine,
     attachedSelection?.endLine,

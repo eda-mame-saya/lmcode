@@ -8,15 +8,16 @@ const codingLibraryDocsChunkChars = 1800;
 
 /// system に足す説明。ローカル LSP／キャッシュ優先。
 const codingLibraryDocsToolPromptBuiltIn = '''
-版付きライブラリ docs（ネット可。ローカル優先）:
+版付きライブラリ docs（Web から取得。外部パッケージの使い方は、これを先に見る）:
 ```tool
 {"name":"fetch_library_docs","args":{"library":"http","query":"Client get timeout"}}
 ```
 任意引数: `"version":"1.2.2"`（省略時は lock／package_config から解決）、`"ecosystem":"dart"|"npm"|"pypi"|"auto"`（既定 auto）。
-- シグネチャや定義の事実は、先に hover / go_to_definition（またはローカル依存の実体）を使う
-- fetch_library_docs は公式 README／CHANGELOG／例など**説明・使い方**の補強。ローカルで足りるときは呼ばない
+- 外部パッケージ（依存ライブラリ）の使い方・設定・エラーの原因を調べるときは、そのライブラリについて、hover や依存の実体を見る前に fetch_library_docs で公式 README／CHANGELOG／例を取る。同じライブラリは1回だけ
+- そのあと hover / go_to_definition で、書こうとするシグネチャが使用中の版に存在するかを確認する。docs と食い違うときは hover を取り、食い違いを回答に1行で書く
+- 自分のプロジェクト内のシンボルや、言語標準ライブラリだけの話では呼ばない
 - 送信してよいのはライブラリ名・版・短い query のみ（ソース全文は送らない）
-- 失敗してもローカル調査で続行する
+- 失敗した、または使えないときは、その旨を回答に1行で書き、hover / go_to_definition で続ける
 ''';
 
 /// [raw] を query に関連する抜粋へ縮める。

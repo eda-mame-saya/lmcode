@@ -22,6 +22,7 @@ import '../../data/coding_library_docs_fetcher.dart';
 import '../../data/coding_local_rag_store.dart';
 import '../../data/coding_registry_api_checker.dart';
 import '../../data/coding_url_fetcher.dart';
+import '../../data/coding_screen_design_store.dart';
 import '../../data/coding_system_sleeper.dart';
 import '../../data/flutter_sdk_resolver.dart';
 import '../../domain/coding_add_file_conflict.dart';
@@ -35,6 +36,8 @@ import '../../domain/coding_generation_repeat.dart';
 import '../../domain/coding_inline_diff.dart';
 import '../../domain/coding_local_rag.dart';
 import '../../domain/coding_registry_api.dart';
+import '../../domain/coding_screen_design.dart';
+import '../../domain/coding_screen_design_card.dart';
 import '../../domain/coding_tool_loop_guard.dart';
 import '../../domain/coding_auto_sleep.dart';
 import '../../domain/coding_api_context_builder.dart';
@@ -103,6 +106,9 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     on<CodingAssistSaveTabRequested>(_onSaveTab);
     on<CodingAssistDraftChanged>(_onDraftChanged);
     on<CodingAssistSendRequested>(_onSend);
+    on<CodingAssistScreenDesignAnswered>(_onScreenDesignAnswered);
+    on<CodingAssistScreenDesignSaveRequested>(_onScreenDesignSave);
+    on<CodingAssistScreenDesignDismissed>(_onScreenDesignDismissed);
     on<CodingAssistTaskEvaluateRequested>(_onTaskEvaluate);
     on<CodingAssistStopRequested>(_onStop);
     on<CodingAssistApplyPatchRequested>(_onApplyPatch);
@@ -262,6 +268,10 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
   /// 再提案の理由（patchId → 種別）。
   final Map<String, _CodingReproposeKind> _reproposeKinds =
       <String, _CodingReproposeKind>{};
+
+  /// 適用に失敗した理由（patchId → 理由）。再提案の指示に載せる。
+  final Map<String, CodingPatchFailure> _reproposeFailures =
+      <String, CodingPatchFailure>{};
 
   final CodingFlutterVerifyRunner _flutterVerify = CodingFlutterVerifyRunner();
 
@@ -1482,6 +1492,8 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
           clearNovelKeywordsContent: novelKeywords == null,
           thread: thread,
           pendingPatches: const [],
+          screenDesignCards: const [],
+          clearScreenDesignQuestion: true,
           recentWorkspaces: recent,
           folderExpansion: folderExpansion,
           clearFolderExpansion: folderExpansion == null,
@@ -1751,12 +1763,22 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     final wantsVerify = state.appliedPromptActions.contains(
       CodingPromptAction.runFlutterVerify,
     );
-    if (rawDraft.isEmpty && !state.hasPromptAttachments && !wantsVerify) {
+    final wantsWireframe = state.appliedPromptActions.contains(
+      CodingPromptAction.wireframeUi,
+    );
+    if (rawDraft.isEmpty &&
+        !state.hasPromptAttachments &&
+        !wantsVerify &&
+        !wantsWireframe) {
       return;
     }
     if (state.appliedPromptActions.contains(CodingPromptAction.errorAnalyze) &&
         rawDraft.isEmpty) {
       emit(state.copyWith(errorMessage: 'エラーを貼り付けてください'));
+      return;
+    }
+    if (state.appliedPromptActions.contains(CodingPromptAction.wireframeUi)) {
+      await _sendWireframe(emit);
       return;
     }
     final requestText = state.draft.trim();
@@ -1772,6 +1794,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       ),
     );
     if (text.trim().isEmpty) return;
+    _discardUnprocessedCards(emit);
     _resetFlutterVerifyCycle();
     _armFlutterVerifyIfMarked(text);
     _armDocumentOnlyTurn(actions: fixedPrompts, text: text);
@@ -1787,6 +1810,703 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       requestText: requestText,
       recordComposerAttachments: true,
     );
+  }
+
+  // --- 罫線でUIを考える（S16 設計「罫線UI」） --------------------------------
+
+  /// 人の送信で Agent の作業が始まるとき、処理前のカードをすべて捨てる。
+  /// 対象は未処理の差分カードと画面設計カード。段階保存（staged）は残す。
+  void _discardUnprocessedCards(Emitter<CodingAssistState> emit) {
+    final patches = state.pendingPatches
+        .where((patch) => patch.status != CodingPatchStatus.pending)
+        .toList();
+    final cards = state.screenDesignCards
+        .where(
+          (card) =>
+              card.status == CodingScreenDesignCardStatus.saved ||
+              card.status == CodingScreenDesignCardStatus.saving,
+        )
+        .toList();
+    final droppedPatches = state.pendingPatches.length - patches.length;
+    final droppedCards = state.screenDesignCards.length - cards.length;
+    if (droppedPatches == 0 && droppedCards == 0) return;
+    final thread = state.thread;
+    emit(
+      state.copyWith(
+        pendingPatches: patches,
+        screenDesignCards: cards,
+        thread: thread?.copyWith(
+          pendingPatches: patches
+              .where((patch) => patch.status != CodingPatchStatus.rejected)
+              .toList(),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _onScreenDesignAnswered(
+    CodingAssistScreenDesignAnswered event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    if (state.screenDesignQuestion == null) return;
+    emit(state.copyWith(clearScreenDesignQuestion: true));
+    if (event.cancel) return;
+    final id = event.modifyScreenId;
+    await _sendWireframe(emit, answer: (isNew: id == null, screenId: id));
+  }
+
+  Future<void> _onScreenDesignDismissed(
+    CodingAssistScreenDesignDismissed event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    emit(
+      state.copyWith(
+        screenDesignCards: [
+          for (final card in state.screenDesignCards)
+            if (card.id != event.cardId ||
+                card.status == CodingScreenDesignCardStatus.saving)
+              card,
+        ],
+      ),
+    );
+  }
+
+  /// 送信前の準備（ID・新規か修正か・前提ブロック）をして、下絵のターンを回す。
+  ///
+  /// [bodyOverride] は再実行用（添付は戻さず、本文だけで組み直す）。
+  Future<void> _sendWireframe(
+    Emitter<CodingAssistState> emit, {
+    ({bool isNew, String? screenId})? answer,
+    String? bodyOverride,
+    bool rerun = false,
+  }) async {
+    final root = state.workspaceRoot;
+    if (root == null || state.thread == null) return;
+    if (state.isGenerating) return;
+    final body = (bodyOverride ?? state.draft).trim();
+    if (body.isEmpty && !state.hasPromptAttachments) {
+      emit(
+        state.copyWith(
+          errorMessage: '画面の説明か、罫線の下絵を入力してください（例: ログイン画面。ID・パスワード・ログインボタン）',
+        ),
+      );
+      return;
+    }
+    final store = CodingScreenDesignStore(root);
+    final snap = await store.load();
+    if (emit.isDone) return;
+
+    var isNew = true;
+    String? targetId;
+    if (answer != null) {
+      isNew = answer.isNew;
+      targetId = answer.screenId;
+    } else {
+      final resolution = codingResolveScreenTarget(
+        body: body,
+        screens: snap.screens,
+      );
+      switch (resolution.kind) {
+        case CodingScreenResolutionKind.createNew:
+          break;
+        case CodingScreenResolutionKind.modify:
+          isNew = false;
+          targetId = resolution.screenId;
+        case CodingScreenResolutionKind.confirm:
+        case CodingScreenResolutionKind.ask:
+          final ids = resolution.candidateIds.isEmpty
+              ? (resolution.screenId == null
+                    ? const <String>[]
+                    : [resolution.screenId!])
+              : resolution.candidateIds;
+          final candidates = ids.isEmpty
+              ? snap.screens
+              : [
+                  for (final screen in snap.screens)
+                    if (ids.contains(screen.id)) screen,
+                ];
+          emit(
+            state.copyWith(
+              screenDesignQuestion: CodingScreenDesignQuestion(
+                confirm: resolution.kind == CodingScreenResolutionKind.confirm,
+                candidates: candidates.isEmpty ? snap.screens : candidates,
+                nextId: snap.nextId,
+                reason: resolution.reason,
+              ),
+              clearError: true,
+            ),
+          );
+          return;
+      }
+    }
+
+    String id;
+    CodingScreenEntry? entry;
+    if (isNew) {
+      final next = snap.nextId;
+      if (next == null) {
+        emit(
+          state.copyWith(
+            errorMessage: '画面IDが上限（S$codingScreenIdMax）です。画面設計を整理してください',
+          ),
+        );
+        return;
+      }
+      id = next;
+    } else {
+      id = targetId ?? '';
+      entry = snap.screens.where((s) => s.id == id).firstOrNull;
+      if (entry == null) {
+        emit(state.copyWith(errorMessage: '$id は画面一覧にありません'));
+        return;
+      }
+    }
+    String? designFile;
+    String? targetBody;
+    if (entry != null) {
+      designFile = await store.designFileFor(
+        id: id,
+        name: entry.name,
+        entry: entry,
+      );
+      targetBody = await store.readDesign(designFile);
+      if (emit.isDone) return;
+    }
+    final context = codingBuildScreenDesignContext(
+      id: id,
+      listText: snap.listBroken ? null : snap.listText,
+      targetFileName: designFile,
+      targetBody: targetBody,
+    );
+    final fixedPrompts = [CodingPromptAction.wireframeUi];
+    final applied = codingAssistApplyPromptActions(
+      bodyOverride ?? state.draft,
+      fixedPrompts,
+      omitReadFile: state.localLlm.codingAutoOmitsReadFile,
+      kind: state.index?.kind ?? CodingWorkspaceKind.generic,
+    );
+    final composed = rerun ? applied : _composeUserTextWithAttachments(applied);
+    final label = CodingHistoryChip(
+      kind: CodingHistoryChipKind.screenDesign,
+      label: codingScreenDesignLabel(id: id, name: entry?.name, isNew: isNew),
+      path: id,
+    );
+    _discardUnprocessedCards(emit);
+    await _runWireframeTurn(
+      emit,
+      userText: '$context\n\n$composed',
+      requestText: body,
+      chips: [label, if (!rerun) ..._historyChipsFromState()],
+      screenId: id,
+      isNew: isNew,
+      knownName: entry?.name,
+      designFile: designFile,
+      rerun: rerun,
+    );
+  }
+
+  Future<void> _rerunWireframe(
+    CodingChatMessage message,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    CodingHistoryChip? chip;
+    for (final c in message.historyChips) {
+      if (c.kind == CodingHistoryChipKind.screenDesign) chip = c;
+    }
+    final parsed = chip == null
+        ? null
+        : codingParseScreenDesignLabel(chip.label);
+    emit(
+      state.copyWith(
+        draft: '',
+        bumpDraftEpoch: true,
+        isEditingLastUser: true,
+        clearAttachedSelection: true,
+        clearAttachedOpenFiles: true,
+        clearAttachedFolderStructures: true,
+        agentStatusMessage: '直近のメッセージを再実行中…',
+        clearError: true,
+      ),
+    );
+    await _sendWireframe(
+      emit,
+      bodyOverride: message.requestText ?? '',
+      answer: parsed == null
+          ? null
+          : (isNew: parsed.isNew, screenId: parsed.isNew ? null : parsed.id),
+      rerun: true,
+    );
+    // 準備で止まったとき、編集モードのまま残さない。
+    if (!state.isGenerating && state.isEditingLastUser) {
+      emit(state.copyWith(isEditingLastUser: false));
+    }
+  }
+
+  /// 下絵を 1 回（足りなければ書き直し 1 回）だけ呼び、保存カードを作る。
+  /// ツールも Patch も使わない。
+  Future<void> _runWireframeTurn(
+    Emitter<CodingAssistState> emit, {
+    required String userText,
+    required String requestText,
+    required List<CodingHistoryChip> chips,
+    required String screenId,
+    required bool isNew,
+    required String? knownName,
+    required String? designFile,
+    required bool rerun,
+  }) async {
+    final root = state.workspaceRoot;
+    final thread = state.thread;
+    if (userText.trim().isEmpty || root == null || thread == null) return;
+    if (!state.isAgentLlmUsable) {
+      emit(state.copyWith(errorMessage: 'コーディング用 LLM が利用できません'));
+      return;
+    }
+    if (state.isGenerating) return;
+    if (_autoSleepDeadlineReached) return;
+    _cancelRequested = false;
+    final trackAutoSleep = _autoCycleDepth == 0;
+    _autoCycleDepth++;
+    var autoSleepLatched = false;
+    try {
+      var baseMessages = thread.messages;
+      var pending = List<CodingProposedPatch>.from(state.pendingPatches);
+      var workingThread = thread;
+      if (state.isEditingLastUser) {
+        final cut = state.lastUserMessageIndex;
+        if (cut != null) {
+          baseMessages = baseMessages.sublist(0, cut);
+          pending = const [];
+          if (cut < thread.compactedUpToExclusive) {
+            workingThread = thread.copyWith(clearCompacted: true);
+          }
+        }
+      }
+      final request = requestText.trim();
+      final userMsg = CodingChatMessage(
+        role: CodingMessageRole.user,
+        content: userText,
+        at: DateTime.now(),
+        fixedPrompts: const [CodingPromptAction.wireframeUi],
+        requestText: request.isEmpty ? null : request,
+        historyChips: chips,
+      );
+      var messages = [...baseMessages, userMsg];
+      var title = thread.title;
+      if (CodingThread.isPlaceholderTitle(title)) {
+        final source = request.isNotEmpty ? request : '画面設計 $screenId';
+        title = source.length > 40 ? '${source.substring(0, 40)}…' : source;
+      }
+      var current = workingThread.copyWith(
+        title: title,
+        messages: messages,
+        pendingPatches: pending,
+        updatedAt: DateTime.now(),
+      );
+      var used = _estimateUsedTokens(
+        messages: messages,
+        draft: '',
+        thread: current,
+        clearAttached: true,
+        clearAttachedOpenFiles: true,
+        clearAttachedFolderStructures: true,
+      );
+      var warn = _warningFor(used);
+      if (current.compactedSummary != null &&
+          warn != CodingContextWarningLevel.block) {
+        warn = CodingContextWarningLevel.compacted;
+      }
+      current = current.copyWith(contextWarningLevel: warn);
+      if (warn == CodingContextWarningLevel.block) {
+        emit(
+          state.copyWith(
+            thread: current,
+            usedTokens: used,
+            warningLevel: warn,
+            isEditingLastUser: false,
+            errorMessage: 'コンテキスト上限のため送信できません。「圧縮」を試すか、新規会話を始めてください。',
+          ),
+        );
+        return;
+      }
+      if (trackAutoSleep) {
+        autoSleepLatched = _beginAutoSleepCycle(emit);
+      }
+      emit(
+        state.copyWith(
+          thread: current,
+          draft: '',
+          bumpDraftEpoch: true,
+          clearAppliedPromptActions: true,
+          isGenerating: true,
+          agentProgress: _progress(CodingAgentPhase.generate),
+          isEditingLastUser: false,
+          streamingText: '',
+          clearGenerationTrace: true,
+          pendingPatches: pending,
+          clearError: true,
+          clearAttachedSelection: true,
+          clearAttachedOpenFiles: true,
+          clearAttachedFolderStructures: true,
+          usedTokens: used,
+          warningLevel: warn,
+          agentStatusMessage: '下絵を考え中…',
+        ),
+      );
+
+      try {
+        final settings = state.agentChatSettings(
+          strataModelId: _strataServerLauncher.resolvedModelId,
+        );
+        final system =
+            '${_systemPromptFor(root)}\n\n$codingWireframeSystemSuffix';
+        String? adopted;
+        var attempt = 1;
+        while (true) {
+          final reply = await _requestAgentReply(
+            emit,
+            messages: messages,
+            thread: current,
+            systemPrompt: system,
+            settings: settings,
+            symbolToolsReady: false,
+            emptyMessage: '下絵の応答が空でした',
+          );
+          if (reply == null) return;
+          final complete = codingScreenDesignReplyIsComplete(
+            reply,
+            strict: attempt == 1,
+          );
+          messages = [
+            ...messages,
+            CodingChatMessage(
+              role: CodingMessageRole.assistant,
+              content: codingScreenDesignDisplayText(reply),
+              at: DateTime.now(),
+              llmContent: reply,
+            ),
+          ];
+          current = current.copyWith(
+            messages: messages,
+            updatedAt: DateTime.now(),
+          );
+          emit(
+            state.copyWith(
+              thread: current,
+              streamingText: '',
+              generationTrace: _appendGenerationTrace(
+                state.generationTrace,
+                reply,
+              ),
+              agentStatusMessage: complete
+                  ? '応答完了'
+                  : (attempt == 1 ? '形が足りないため、書き直しを依頼します…' : '応答完了'),
+            ),
+          );
+          if (complete) {
+            adopted = reply;
+            break;
+          }
+          if (attempt >= 2) break;
+          attempt = 2;
+          messages = [
+            ...messages,
+            CodingChatMessage(
+              role: CodingMessageRole.user,
+              content: codingScreenDesignRewritePrompt,
+              at: DateTime.now(),
+            ),
+          ];
+          current = current.copyWith(messages: messages);
+          emit(state.copyWith(thread: current, streamingText: ''));
+        }
+
+        CodingScreenDesignCard? card;
+        if (adopted != null) {
+          card = await _buildScreenDesignCard(
+            root: root,
+            reply: adopted,
+            screenId: screenId,
+            isNew: isNew,
+            knownName: knownName,
+            designFile: designFile,
+          );
+        }
+        if (card != null) {
+          emit(
+            state.copyWith(
+              screenDesignCards: [...state.screenDesignCards, card],
+              agentStatusMessage: '画面設計の保存を提案しました',
+            ),
+          );
+        }
+
+        final finalUsed = _estimateUsedTokens(
+          messages: current.messages,
+          draft: '',
+          thread: current,
+        );
+        var finalWarn = _warningFor(finalUsed);
+        if (current.compactedSummary != null &&
+            finalWarn != CodingContextWarningLevel.block) {
+          finalWarn = CodingContextWarningLevel.compacted;
+        }
+        current = current.copyWith(contextWarningLevel: finalWarn);
+        await _repository.saveThread(current);
+        final summaries = await _repository.listSummaries();
+        emit(
+          state.copyWith(
+            isGenerating: false,
+            streamingText: '',
+            thread: current,
+            threadSummaries: summaries,
+            usedTokens: finalUsed,
+            warningLevel: finalWarn,
+            agentStatusMessage: _cancelRequested
+                ? '停止しました'
+                : (adopted == null ? '下絵の形を読めませんでした（保存カードなし）' : '完了'),
+          ),
+        );
+        if (card != null && !_cancelRequested) {
+          var auto = state.localLlm.codingAutoApplyPatches;
+          try {
+            auto = (await _getConnectionSettings())
+                .localLlm
+                .codingAutoApplyPatches;
+          } catch (_) {}
+          if (auto && !card.listBroken) {
+            await _saveScreenDesignCard(card.id, emit, auto: true);
+          }
+        }
+      } catch (e) {
+        emit(
+          state.copyWith(
+            isGenerating: false,
+            streamingText: '',
+            generationTrace: _appendGenerationTrace(
+              state.generationTrace,
+              '（エラー: $e）',
+            ),
+            agentStatusMessage: '生成失敗',
+            errorMessage: '生成失敗: $e',
+          ),
+        );
+      }
+    } finally {
+      _resetStreamGuard();
+      _autoCycleDepth--;
+      if (trackAutoSleep && autoSleepLatched) {
+        await _finishAutoSleepCycle(emit);
+      }
+    }
+  }
+
+  /// 応答から保存カードを作る。ID は常にアプリの値で置き換える。
+  Future<CodingScreenDesignCard?> _buildScreenDesignCard({
+    required String root,
+    required String reply,
+    required String screenId,
+    required bool isNew,
+    required String? knownName,
+    required String? designFile,
+  }) async {
+    final draft = codingParseScreenDesignReply(reply);
+    if (draft == null) return null;
+    final store = CodingScreenDesignStore(root);
+    final snap = await store.load();
+    final rawName = codingSanitizeScreenName(draft.name);
+    final name = rawName.isNotEmpty
+        ? rawName
+        : (knownName == null || knownName.isEmpty ? '画面' : knownName);
+    final role = codingSanitizeScreenRole(
+      draft.role.isNotEmpty ? draft.role : draft.purpose,
+    );
+    final file = isNew
+        ? codingScreenDesignFileName(screenId, name)
+        : (designFile ?? codingScreenDesignFileName(screenId, name));
+    final transitions = draft.transitionsNone
+        ? const <CodingScreenTransition>[]
+        : draft.transitions;
+    final update = codingUpdateScreenList(
+      currentText: snap.listText,
+      id: screenId,
+      name: name,
+      role: role,
+      designFile: file,
+      transitions: transitions,
+      rebuild: snap.listBroken,
+      fallbackScreens: snap.screens,
+    );
+    return CodingScreenDesignCard(
+      id: const Uuid().v4(),
+      screenId: screenId,
+      screenName: name,
+      role: role,
+      isNew: isNew,
+      designFile: file,
+      fileContent: codingBuildScreenDesignFile(
+        id: screenId,
+        name: name,
+        role: role,
+        draft: draft,
+      ),
+      draft: draft,
+      changes: update.changes,
+      warnings: [...draft.warnings, ...update.warnings],
+      listBroken: snap.listBroken,
+    );
+  }
+
+  Future<void> _onScreenDesignSave(
+    CodingAssistScreenDesignSaveRequested event,
+    Emitter<CodingAssistState> emit,
+  ) =>
+      _saveScreenDesignCard(event.cardId, emit, rebuildList: event.rebuildList);
+
+  void _setScreenDesignCard(
+    Emitter<CodingAssistState> emit,
+    CodingScreenDesignCard card,
+  ) {
+    emit(
+      state.copyWith(
+        screenDesignCards: [
+          for (final c in state.screenDesignCards)
+            if (c.id == card.id) card else c,
+        ],
+      ),
+    );
+  }
+
+  Future<void> _saveScreenDesignCard(
+    String cardId,
+    Emitter<CodingAssistState> emit, {
+    bool rebuildList = false,
+    bool auto = false,
+  }) async {
+    final root = state.workspaceRoot;
+    final card = state.screenDesignCards
+        .where((c) => c.id == cardId)
+        .firstOrNull;
+    if (root == null || card == null) return;
+    if (card.status == CodingScreenDesignCardStatus.saving ||
+        card.status == CodingScreenDesignCardStatus.saved) {
+      return;
+    }
+    _setScreenDesignCard(
+      emit,
+      card.copyWith(
+        status: CodingScreenDesignCardStatus.saving,
+        clearError: true,
+      ),
+    );
+    final store = CodingScreenDesignStore(root);
+    final result = await store.save(
+      CodingScreenDesignSaveRequest(
+        id: card.screenId,
+        isNew: card.isNew,
+        name: card.screenName,
+        role: card.role,
+        designFile: card.designFile,
+        fileContent: card.fileContent,
+        transitions: card.draft.transitionsNone
+            ? const []
+            : card.draft.transitions,
+        rebuildList: rebuildList,
+        unsavedPaths: {
+          for (final tab in state.openTabs)
+            if (tab.dirty) tab.relativePath,
+        },
+      ),
+    );
+    if (emit.isDone) return;
+    final latest =
+        state.screenDesignCards.where((c) => c.id == cardId).firstOrNull ??
+        card;
+    if (!result.ok) {
+      _setScreenDesignCard(
+        emit,
+        latest.copyWith(
+          status: CodingScreenDesignCardStatus.error,
+          errorMessage: result.error ?? '保存できませんでした',
+          needsListRebuild: result.needsListRebuild,
+        ),
+      );
+      return;
+    }
+
+    // 保存したファイルを索引へ入れ、画面ファイルはタブで開く。
+    try {
+      var index = await _scanWorkspace(root);
+      for (final rel in result.savedPaths) {
+        index = _ensureIndexedFile(index, rel);
+      }
+      var tabs = state.openTabs;
+      final designRel = card.relativePath;
+      for (final rel in result.savedPaths) {
+        final text = await File(
+          p.joinAll([root, ...rel.split('/')]),
+        ).readAsString();
+        final open = tabs.any(
+          (t) => t.relativePath.replaceAll('\\', '/') == rel,
+        );
+        if (open) {
+          tabs = [
+            for (final t in tabs)
+              if (t.relativePath.replaceAll('\\', '/') == rel)
+                t.copyWith(content: text, dirty: false)
+              else
+                t,
+          ];
+        } else if (rel == designRel) {
+          tabs = [...tabs, CodingOpenTab(relativePath: rel, content: text)];
+        }
+      }
+      emit(
+        state.copyWith(
+          index: index,
+          openTabs: tabs,
+          activeTabPath: designRel,
+          bumpEditorBufferEpoch: true,
+        ),
+      );
+    } catch (_) {
+      // 保存は済んでいる。表示の更新だけ失敗した。
+    }
+
+    _setScreenDesignCard(
+      emit,
+      latest.copyWith(
+        status: CodingScreenDesignCardStatus.saved,
+        clearError: true,
+        needsListRebuild: false,
+        changes: result.changes.isEmpty ? null : result.changes,
+        warnings: result.warnings.isEmpty ? null : result.warnings,
+      ),
+    );
+    if (auto) {
+      final thread = state.thread;
+      if (thread != null) {
+        final note = CodingChatMessage(
+          role: CodingMessageRole.assistant,
+          content:
+              '画面設計を保存しました: ${card.relativePath}'
+              '（${card.kindLabel}・画面一覧.md も更新）',
+          at: DateTime.now(),
+        );
+        final updated = thread.copyWith(
+          messages: [...thread.messages, note],
+          updatedAt: DateTime.now(),
+        );
+        await _repository.saveThread(updated);
+        if (!emit.isDone) {
+          emit(
+            state.copyWith(thread: updated, agentStatusMessage: '画面設計を保存しました'),
+          );
+        }
+      }
+    } else {
+      emit(state.copyWith(agentStatusMessage: '画面設計を保存しました'));
+    }
   }
 
   Future<void> _onTaskEvaluate(
@@ -1830,6 +2550,8 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       state.copyWith(
         thread: thread,
         pendingPatches: const [],
+        screenDesignCards: const [],
+        clearScreenDesignQuestion: true,
         draft: '',
         bumpDraftEpoch: true,
         streamingText: '',
@@ -1934,6 +2656,14 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     _reproposedCounts.remove(patch.relativePath.replaceAll('\\', '/'));
     // 人が再提案した結果は、事前チェックで重ねて自動再提案しない。
     _precheckRetriedPaths.add(patch.relativePath.replaceAll('\\', '/'));
+    if (!patch.isAddFile) {
+      final current = await _loadCurrentFileText(patch.relativePath);
+      final failure = CodingPatchApplier.diagnoseFailure(
+        baseContent: current,
+        patch: patch,
+      );
+      if (failure != null) _reproposeFailures[patch.id] = failure;
+    }
     await _startReproposeFromCurrent(emit, [patch]);
   }
 
@@ -2059,11 +2789,26 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     var anyEmptyTarget = false;
     var anyPrescribedAdd = false;
     var anyPrescribedUpdate = false;
+    // 上限は「パスごとに1回の再提案」。同じパスの Patch が複数あっても1回と数え、
+    // その回の指示にはすべて載せる（1本目だけが載り、残りが黙って落ちるのを防ぐ）。
+    final decidedPaths = <String, bool>{};
+    final shownCurrentPaths = <String>{};
+    final limitIds = <String>{};
     for (final patch in patches) {
       final rel = patch.relativePath.replaceAll('\\', '/');
-      final used = _reproposedCounts[rel] ?? 0;
-      if (used >= state.harness.maxAutoReproposals) continue;
-      _reproposedCounts[rel] = used + 1;
+      var allowed = decidedPaths[rel];
+      if (allowed == null) {
+        final used = _reproposedCounts[rel] ?? 0;
+        allowed = used < state.harness.maxAutoReproposals;
+        if (allowed) _reproposedCounts[rel] = used + 1;
+        decidedPaths[rel] = allowed;
+      }
+      if (!allowed) {
+        limitIds.add(patch.id);
+        _reproposeKinds.remove(patch.id);
+        _reproposeFailures.remove(patch.id);
+        continue;
+      }
       dropIds.add(patch.id);
       final current = await _loadCurrentFileText(rel);
       final kind =
@@ -2120,15 +2865,22 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
           failedDiff: patch.rawDiff,
           kind: kind,
           plan: plan,
+          failure: _reproposeFailures[patch.id],
+          showCurrent: shownCurrentPaths.add(blockPath),
         ),
       );
       _reproposeKinds.remove(patch.id);
+      _reproposeFailures.remove(patch.id);
     }
 
     // 失敗した旧パッチは除去（新提案で置き換える）。出せない衝突も残さない。
+    // 上限で再提案しないカードは、実際の動作どおりの理由に直して人へ残す。
     final pending = [
       for (final p in state.pendingPatches)
-        if (!dropIds.contains(p.id)) p,
+        if (!dropIds.contains(p.id))
+          limitIds.contains(p.id)
+              ? p.copyWith(errorMessage: _reproposeLimitMessage)
+              : p,
     ];
     final thread = state.thread?.copyWith(
       pendingPatches: pending,
@@ -2143,9 +2895,11 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
           state.copyWith(
             pendingPatches: pending,
             thread: thread,
-            agentStatusMessage: droppedConflicts.isEmpty
-                ? state.agentStatusMessage
-                : '対象が違うため再提案しません',
+            agentStatusMessage: droppedConflicts.isNotEmpty
+                ? '対象が違うため再提案しません'
+                : (limitIds.isNotEmpty
+                      ? '自動再提案の上限に達しました（人の操作が必要）'
+                      : state.agentStatusMessage),
             generationTrace: note.isEmpty
                 ? state.generationTrace
                 : _appendGenerationTrace(state.generationTrace, note),
@@ -2305,6 +3059,8 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     required String failedDiff,
     required _CodingReproposeKind kind,
     CodingAddConflictPlan? plan,
+    CodingPatchFailure? failure,
+    bool showCurrent = true,
   }) {
     final maxChars = state.harness.reproposeMaxChars;
     final body = currentContent.length > maxChars
@@ -2346,15 +3102,26 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     final avoid = plan != null && plan.avoidPath.isNotEmpty
         ? '触らないパス: ${plan.avoidPath}\n'
         : '';
-    return '''
-対象ファイル: $relativePath
-
+    final currentBlock = showCurrent
+        ? '''
 【現状（これを正とする）】
 ```
 $emptyHint
 ```
+'''
+        : '【現状】同じファイルの上の【現状】と同じ。\n';
+    final reasonBlock = failure == null
+        ? ''
+        : '''
+【適用できなかった理由】
+${failure.detail}
 
-【適用できなかった提案】
+''';
+    return '''
+対象ファイル: $relativePath
+
+$currentBlock
+$reasonBlock【適用できなかった提案】
 ```
 $failedDiff
 ```
@@ -2720,9 +3487,10 @@ $avoid$guidance
       final guide = state.harness.thinkingGuideChars;
       final baseSystem = codingSettings.thinkingEnabled
           ? '$system\n\n'
-                '【思考モード時・厳守】思考は短く（目安$guide字以内）。'
-                'プロンプト規則の逐条照合・方針の長文検討は禁止。'
-                'すぐ ```tool か *** Begin Patch を出す。終わらない長考は失敗とみなす。'
+                '【思考モード時】思考は短く（目安$guide字以内）。'
+                'プロンプト規則を最初から順に照合したり、方針を長く検討したりしない。'
+                '各指示の「出す前の確認」だけを1回行い、すぐ ```tool か完了の形を出す。'
+                '終わらない長考は失敗とみなす。'
           : system;
       final omitReadFile = state.localLlm.codingAutoOmitsReadFile;
       final streamSystem = omitReadFile
@@ -4770,6 +5538,7 @@ $avoid$guidance
   Future<void> _precheckPendingPatches(Emitter<CodingAssistState> emit) async {
     if (_cancelRequested) return;
     final ng = <CodingProposedPatch>[];
+    final alreadyApplied = <CodingProposedPatch>[];
     for (final patch in state.pendingPatches) {
       if (patch.status != CodingPatchStatus.pending || patch.isAddFile) {
         continue;
@@ -4787,9 +5556,18 @@ $avoid$guidance
           !CodingPatchApplier.hasLocatingContext(patch)) {
         continue;
       }
-      if (await _patchMatchesCurrentFile(patch)) continue;
+      final check = await _checkPatchAgainstCurrent(patch);
+      if (check.applies) continue;
+      if (check.alreadyApplied) {
+        alreadyApplied.add(patch);
+        continue;
+      }
+      final failure = check.failure;
+      if (failure != null) _reproposeFailures[patch.id] = failure;
       ng.add(patch);
     }
+    // すでに現状へ反映されている提案は、失敗にも再提案にもしない。
+    await _markPatchesAlreadyApplied(emit, alreadyApplied);
     if (ng.isEmpty || _cancelRequested) return;
 
     final retry = <CodingProposedPatch>[];
@@ -4862,11 +5640,16 @@ $avoid$guidance
   }
 
   /// 手動「エディタに適用」と同じ基準（タブ→ディスク）で、書き込まずに適用可否を見る。
-  Future<bool> _patchMatchesCurrentFile(CodingProposedPatch patch) async {
+  ///
+  /// 適用できないときは、すでに現状へ反映済みか（[alreadyApplied]）と、
+  /// 失敗の理由（[failure]）も返す。
+  Future<({bool applies, bool alreadyApplied, CodingPatchFailure? failure})>
+  _checkPatchAgainstCurrent(CodingProposedPatch patch) async {
+    const ok = (applies: true, alreadyApplied: false, failure: null);
     final root = state.workspaceRoot;
-    if (root == null) return true;
+    if (root == null) return ok;
     final rel = _normalizeWorkspacePath(patch.relativePath);
-    if (rel.isEmpty) return true;
+    if (rel.isEmpty) return ok;
     final working = rel == patch.relativePath
         ? patch
         : patch.copyWith(relativePath: rel);
@@ -4878,23 +5661,76 @@ $avoid$guidance
     final open = state.openTabs
         .where((t) => t.relativePath.replaceAll('\\', '/') == rel)
         .firstOrNull;
-    if (open != null && applies(open.content)) return true;
+    // 試した本文。先頭が理由の調べ先（タブ、無ければディスク）。
+    final bases = <String>[];
+    if (open != null) {
+      if (applies(open.content)) return ok;
+      bases.add(open.content);
+    }
 
     final file = File(p.join(root, rel));
     if (await file.exists()) {
       try {
         final disk = await CodingTextFile.read(file);
-        if ((open == null || disk != open.content) && applies(disk)) {
-          return true;
+        if (open == null || disk != open.content) {
+          if (applies(disk)) return ok;
+          bases.add(disk);
         }
       } catch (_) {
         // 読めないときは判断できないので止めない
-        return true;
+        return ok;
       }
-      return false;
+    } else if (open == null) {
+      if (applies('')) return ok;
+      bases.add('');
     }
-    if (open != null) return false;
-    return applies('');
+
+    return (
+      applies: false,
+      alreadyApplied: bases.any(
+        (b) => CodingPatchApplier.isAlreadyApplied(
+          baseContent: b,
+          patch: working,
+        ),
+      ),
+      failure: bases.isEmpty
+          ? null
+          : CodingPatchApplier.diagnoseFailure(
+              baseContent: bases.first,
+              patch: working,
+            ),
+    );
+  }
+
+  /// 現状にすでに反映されている提案は、失敗にも再提案にもせず、適用済みとして閉じる。
+  Future<void> _markPatchesAlreadyApplied(
+    Emitter<CodingAssistState> emit,
+    List<CodingProposedPatch> patches,
+  ) async {
+    if (patches.isEmpty) return;
+    var pending = state.pendingPatches;
+    for (final patch in patches) {
+      pending = _withPatchStatus(pending, patch.id, CodingPatchStatus.applied);
+    }
+    final thread = state.thread?.copyWith(
+      pendingPatches: pending,
+      updatedAt: DateTime.now(),
+    );
+    if (thread != null) await _repository.saveThread(thread);
+    if (emit.isDone) return;
+    final paths = {for (final p in patches) p.relativePath}.join(', ');
+    emit(
+      state.copyWith(
+        pendingPatches: pending,
+        thread: thread,
+        agentStatusMessage: '現状に反映済み（適用不要）: $paths',
+        generationTrace: _appendGenerationTrace(
+          state.generationTrace,
+          '（現状にすでに反映されているため、適用不要として閉じました: $paths）',
+        ),
+        clearError: true,
+      ),
+    );
   }
 
   /// pubspec.yaml のパッケージ行は自動で書かない。カードに理由を残す。
@@ -5266,6 +6102,8 @@ $avoid$guidance
       state.copyWith(
         thread: thread,
         pendingPatches: const [],
+        screenDesignCards: const [],
+        clearScreenDesignQuestion: true,
         isGenerating: false,
         streamingText: '',
         threadSummaries: summaries,
@@ -6038,6 +6876,23 @@ $avoid$guidance
             ? _CodingReproposeKind.addOrEmpty
             : _CodingReproposeKind.generic;
         final prefix = auto ? '自動適用できません' : '適用できません';
+        // すでに現状へ反映されている提案は、失敗にも再提案にもしない。
+        if (!workingPatch.isAddFile &&
+            triedBases.any(
+              (b) => CodingPatchApplier.isAlreadyApplied(
+                baseContent: b,
+                patch: workingPatch,
+              ),
+            )) {
+          await _markPatchesAlreadyApplied(emit, [workingPatch]);
+          return;
+        }
+        // 失敗の理由。再提案の指示とカードの案内に使う。
+        final failure = CodingPatchApplier.diagnoseFailure(
+          baseContent: triedBases.isEmpty ? '' : triedBases.first,
+          patch: workingPatch,
+        );
+        if (failure != null) _reproposeFailures[patch.id] = failure;
         // 同じ Patch を同じ内容のファイルへ出し直しても、結果は同じ。
         // 再提案を重ねず、カードに理由を残して人へ返す。
         final failureKey = CodingFailureMemory.applyKey(
@@ -6070,7 +6925,9 @@ $avoid$guidance
           return;
         }
         _failureMemory.noteApplyFailure(failureKey);
-        const msg = 'ベースと一致しないため適用できません。現状を正として再提案します…';
+        final msg = failure == null
+            ? 'ベースと一致しないため適用できません。現状を正として再提案します…'
+            : '適用できません: ${failure.summary}。現状を正として再提案します…';
         emit(
           state.copyWith(
             pendingPatches: [
@@ -6515,6 +7372,8 @@ $avoid$guidance
       state.copyWith(
         thread: thread,
         pendingPatches: const [],
+        screenDesignCards: const [],
+        clearScreenDesignQuestion: true,
         draft: '',
         bumpDraftEpoch: true,
         streamingText: '',
@@ -6620,6 +7479,8 @@ $avoid$guidance
               threadSummaries: summaries,
               clearThread: true,
               pendingPatches: const [],
+              screenDesignCards: const [],
+              clearScreenDesignQuestion: true,
             ),
           );
           return;
@@ -6637,6 +7498,8 @@ $avoid$guidance
           state.copyWith(
             thread: thread,
             pendingPatches: const [],
+            screenDesignCards: const [],
+            clearScreenDesignQuestion: true,
             draft: '',
             streamingText: '',
             threadSummaries: nextSummaries,
@@ -6911,6 +7774,10 @@ $avoid$guidance
     final message = thread.messages[index];
     final content = message.content.trim();
     if (content.isEmpty) return;
+    if (message.fixedPrompts.contains(CodingPromptAction.wireframeUi)) {
+      await _rerunWireframe(message, emit);
+      return;
+    }
     final fixedPrompts = message.fixedPrompts;
     _resetFlutterVerifyCycle();
     _armFlutterVerifyIfMarked(content);
@@ -6970,6 +7837,8 @@ $avoid$guidance
         state.copyWith(
           thread: trimmed,
           pendingPatches: const [],
+          screenDesignCards: const [],
+          clearScreenDesignQuestion: true,
           draft: draft,
           bumpDraftEpoch: state.isEditingLastUser,
           isEditingLastUser: false,
@@ -7192,7 +8061,7 @@ $avoid$guidance
           appliedPromptActions: applied,
           clearAppliedPromptActions: applied.isEmpty,
           agentStatusMessage: event.enabled
-              ? '版付きライブラリ docs: ON（ローカル優先）'
+              ? '版付きライブラリ docs: ON（外部パッケージは Web の docs を先に参照）'
               : '版付きライブラリ docs: OFF',
         ),
       );
@@ -7842,6 +8711,11 @@ $avoid$guidance
     return name;
   }
 }
+
+/// 同一パスの自動再提案の上限に達し、再提案しないカードに残す理由。
+const _reproposeLimitMessage =
+    '同一パスの自動再提案の上限に達したため、自動では出し直しません。'
+    '内容を確認し、カードの「現状で再提案」を押してください。';
 
 enum _CodingReproposeKind {
   generic,

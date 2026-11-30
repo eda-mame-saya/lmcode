@@ -2,9 +2,13 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'coding_completion_prompt.dart';
 import 'coding_custom_prompt_id.dart';
 import 'coding_custom_prompts.dart';
 import 'coding_library_docs.dart';
+import 'coding_patch_prompt.dart';
+import 'coding_prompt_priority.dart';
+import 'coding_read_prompt.dart';
 import 'coding_tool_loop_guard.dart';
 
 /// S16 ワークスペースの開発プロファイル。
@@ -235,7 +239,7 @@ abstract final class CodingWorkspaceKindDetect {
   static const flutterRegressionTestRuleBuiltIn = '''
 Flutter の回帰テスト（Flutter ワークスペースで、Dart の振る舞いを追加または修正するときだけ）:
 - 実装と同じ応答で test/ の *_test.dart も追加または更新する。一部の修正で他の機能が壊れないことを、あとから走る flutter test で見つける
-- 出す前に list_dir または grep で test/ を見る。対象の *_test.dart があれば Update File、無ければ Add File
+- 出す前に list_dir または grep で test/ を見る。対象の *_test.dart があれば Update File、無ければ Add File。${CodingReadPrompt.searchOnlyWhenAllowed}
 - 配置は lib に合わせる（lib/features/foo/bar.dart → test/features/foo/bar_test.dart）。ファイル名だけは不可
 - テストするのは今回変える振る舞いと、その変更で壊れうる隣接の振る舞い
 - import は package:flutter_test とテスト対象。pubspec.yaml にパッケージ行を足さない
@@ -305,17 +309,12 @@ $roleLine
 grep の pattern は**既定でリテラル**（部分一致）。正規表現が必要なときだけ `"regex":true` を付ける。
 
 ファイル変更案は次の形式のみ（カードに出します。自動実行 ON ならアプリが Update と Add を書き、OFF なら人が適用／作成します）:
-*** Begin Patch
-*** Update File: $updateFileExample
-@@
- 前後の文脈行（先頭にスペース1つ）
--削除する行（ファイル内の文字列と完全一致）
-+追加する行
-*** End Patch
+${CodingPatchPrompt.updateExamples(updateFileExample, insert: false)}
 
-必ず *** End Patch で閉じる。閉じ忘れは極力避ける（アプリは末尾の未閉じを救済することがあるが、不完全な案になる）。
 任意で ```tool の propose_patch（args.input に上記 Begin/End 全文）でも同じカードになる。調査ツール（read_file 等）と混ぜない。
 
+${CodingCompletionPrompt.glossary}
+${CodingPromptPriority.rules}
 注意:
 - ワークスペースはユーザーが開いたフォルダ直下（相対パス。例: README.md, $readFileExample）
 - ファイルの有無は推測しない。無い／読めないと言う前に list_dir・grep・read_file を使う
@@ -323,22 +322,16 @@ grep の pattern は**既定でリテラル**（部分一致）。正規表現�
 - 1回の応答に書くツールは$codingToolCallsPerReply件まで。同じ呼び出しを2回書かない（アプリは2回目を実行しない）。語を変えた grep を並べ続けず、ヒットしたファイルを読んで先へ進む
 - 【ツールの記録】にある呼び出しは実行済み。もう一度呼ばず、その結果を使う
 - 同一相対パスの read_file が連続3回失敗（本文が返らない）したら、そのパスは再試行せず tool を出さず中断する。回数はパスごと（read_file 全体の3回ではない。別パスは数えない。そのパスで成功したら回数は戻す）
-- 中断時は、この依頼で読むと分かっているファイルをすべて、開いて取り込みするよう頼む（失敗した1件だけにしない。A が3回失敗し B と C も読む予定なら A・B・C を全部書く）
-- 頼むパスはリンクだけ。例: [lib/foo.dart](coding-file:lib/foo.dart)。コードフェンスで包まない。クリックでエディタが開く。続けてタブ行の取り込みをする旨を1行
+- ${CodingCompletionPrompt.interruptForm}
 - ユーザー発言に【開いているファイル: 相対パス】があるパスは、その本文を正とし read_file しない。載っていないパスだけ read_file してよい
 $pathNotes
-- **既存の修正**: `-` と `+` の両方必須。**消す行は必ず `-` で書く**（先頭スペースの文脈行にしない。`-` を省略すると削除がカードに出ない）
-- 直前・直後に文脈行（先頭スペース）を各2〜3行付け、位置を一意にする。クラス／ファイル全文の再掲は禁止
-- **行番号の `置換範囲:` は出さない**（アプリは本文一致で適用する。行番号は誤りやすいので禁止）
-- read_file の該当行をそのまま `-`／文脈に使う（省略・言い換え禁止）
-- 無関係なコメント追加を混ぜない
-- **新規の挿入**: **位置必須**。前後の文脈行（入れ先のクラス／関数／直前メソッドなど）＋`+` 行で位置を示す。文脈が付けられないときだけ例外で `+` のみ＋Patch 直前に `挿入行: N`（1-based）。**文脈も挿入行も無い `+` だけの提案は禁止**（アプリにカーソル挿入は無い）
-- @@ は1 Patch に1回。複数箇所は Begin/End Patch を分ける（同ファイルでも可）。Markdown の ``` でパッチを包まない
-- **新規ファイル**: *** Add File: ディレクトリ付き相対パス と + のみ。直前に `配置先:`。パスは WS ルート基準（メニュー選択位置は根拠にしない）
-- 既存への追加は Update File。既存修正に Add File を使わない
 - `.pbxproj` の深い編集はしない
 
-思考モードでもルールの逐条照合や長考は不要。すぐに tool か Patch へ進む。日本語で簡潔に。
+${CodingPatchPrompt.rules()}
+
+${CodingPromptPriority.selfCheck(CodingPatchPrompt.checkItems(), when: 'Patch を出す前')}
+
+思考モードでもルールの逐条照合や長考は不要。「出す前の確認」だけを1回行い、すぐに tool か完了の形へ進む。日本語で簡潔に。
 絵文字・顔文字・装飾記号は使わない。
 ''';
 
@@ -433,7 +426,7 @@ $pathNotes
 ```tool
 {"name":"find_references","args":{"path":"lib/example.dart","line":10,"symbol":"methodName"}}
 ```
-- 外部パッケージ／SDK の API は学習データで推測しない。import や呼び出しの上で hover（シグネチャ・doc）または go_to_definition（定義抜粋）を先に使う
+- 外部パッケージ／SDK の API は学習データで推測しない。fetch_library_docs が使えるときは、先にそれで使い方を取り、そのあと import や呼び出しの上で hover（シグネチャ・doc）または go_to_definition（定義抜粋）で確認する。使えないときは hover または go_to_definition を先に使う
 - 影響範囲は find_references。同名の別シンボルやコメントは返さない
 - 編集する関数の原文は read_file。参照一覧だけでは - 行を作らない
 - line は 1 始まり。symbol はその行にある識別子。column は 1 始まりで任意

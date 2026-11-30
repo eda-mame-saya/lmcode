@@ -222,8 +222,11 @@ class _ApiSettingsViewState extends State<_ApiSettingsView> {
         }
 
         if (state.infoMessage != null && !state.isSaving) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(state.infoMessage!)),
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(state.infoMessage!)));
+          context.read<ApiSettingsBloc>().add(
+            const ApiSettingsSaveMessageConsumed(),
           );
           context.read<ApiSettingsBloc>().add(
                 const ApiSettingsSaveMessageConsumed(),

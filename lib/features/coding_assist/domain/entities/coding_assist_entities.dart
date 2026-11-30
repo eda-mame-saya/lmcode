@@ -4,7 +4,7 @@ import '../coding_prompt_action.dart';
 enum CodingMessageRole { user, assistant, tool, system }
 
 /// 送信済みユーザー発言に残す添付の表示用ラベル。本文は持たない。
-enum CodingHistoryChipKind { file, selection, folder }
+enum CodingHistoryChipKind { file, selection, folder, screenDesign }
 
 final class CodingHistoryChip {
   const CodingHistoryChip({required this.kind, required this.label, this.path});

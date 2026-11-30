@@ -127,6 +127,48 @@ final class CodingAssistSendRequested extends CodingAssistEvent {
   const CodingAssistSendRequested();
 }
 
+/// 新規か修正かの確認（確認A／質問B）への回答。
+///
+/// [cancel] が true なら送信しない（＋の適用も下書きも残す）。
+/// [modifyScreenId] があればその画面の修正、無ければ新規。
+final class CodingAssistScreenDesignAnswered extends CodingAssistEvent {
+  const CodingAssistScreenDesignAnswered({
+    this.cancel = false,
+    this.modifyScreenId,
+  });
+
+  final bool cancel;
+  final String? modifyScreenId;
+
+  @override
+  List<Object?> get props => [cancel, modifyScreenId];
+}
+
+/// 画面設計の保存カードの「保存」。
+final class CodingAssistScreenDesignSaveRequested extends CodingAssistEvent {
+  const CodingAssistScreenDesignSaveRequested(
+    this.cardId, {
+    this.rebuildList = false,
+  });
+
+  final String cardId;
+
+  /// 壊れた一覧の表を作り直してよい。
+  final bool rebuildList;
+
+  @override
+  List<Object?> get props => [cardId, rebuildList];
+}
+
+/// 画面設計の保存カードの「却下」または保存後の「閉じる」。
+final class CodingAssistScreenDesignDismissed extends CodingAssistEvent {
+  const CodingAssistScreenDesignDismissed(this.cardId);
+  final String cardId;
+
+  @override
+  List<Object?> get props => [cardId];
+}
+
 final class CodingAssistStopRequested extends CodingAssistEvent {
   const CodingAssistStopRequested();
 }

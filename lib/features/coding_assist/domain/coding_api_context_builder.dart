@@ -1,5 +1,6 @@
 import 'coding_agent_tools.dart';
 import 'coding_harness_settings.dart';
+import 'coding_read_prompt.dart';
 import 'entities/coding_assist_entities.dart';
 
 /// Agent 向け API 履歴の組み立て（S16 §5.7 P0／P1／自動実行の毎回圧縮）。
@@ -203,12 +204,12 @@ abstract final class CodingApiContextBuilder {
         ..writeln('【既読の本文】')
         ..writeln(
           forbidReadFile
-              ? '次が渡された本文です。read_file は出さない。行番号はこの本文の1行目から数える。'
-              : '次が既読の本文です。これらのパスは read_file しない。',
+              ? '次が渡された本文です。行番号はこの本文の1行目から数える。'
+              : '次が既読の本文です。${CodingReadPrompt.forbidReread}',
         )
         ..writeln(
           forbidReadFile
-              ? '不足: は書かない。'
+              ? CodingReadPrompt.forbidAll
               : 'まだ開いていないパスが必要なら、そのパスだけ read_file する。',
         )
         ..writeln();
@@ -435,7 +436,7 @@ abstract final class CodingApiContextBuilder {
         'ファイル作成が必要なら、先に「配置先: ディレクトリ付き相対パス」を1行書き、'
         '続けて *** Begin Patch / *** Add File: 同じ相対パス を出力してください'
         '（ファイル名だけ・メニュー選択位置への配置は禁止。パスはワークスペースルート基準）。'
-        '既に読んだパスは read_file しない。'
+        '${CodingReadPrompt.forbidReread}'
         '【読み取りの報告】があるときはその末尾に従う。'
         'このバッチで開かなかったパスがあるときは、そのパスだけ read_file する。'
         'まだ開いていない別のパスが必要なら、そのパスだけ read_file する。'
@@ -617,7 +618,7 @@ abstract final class CodingApiContextBuilder {
 
     final ledger = StringBuffer()
       ..writeln('【自動実行の作業記憶】')
-      ..writeln('古いツール結果は省略した。既に読んだパスは read_file しない。');
+      ..writeln('古いツール結果は省略した。${CodingReadPrompt.forbidReread}');
     if (purposes.isNotEmpty) {
       ledger
         ..writeln('【これまでの依頼】')

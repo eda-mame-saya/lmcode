@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import 'coding_community_search.dart';
+import 'coding_completion_prompt.dart';
 import 'coding_custom_prompt_id.dart';
 import 'coding_custom_prompts.dart';
 import 'coding_error_log_organize.dart';
@@ -10,8 +11,10 @@ import 'coding_fence_parser.dart';
 import 'coding_generation_repeat.dart';
 import 'coding_path_resolver.dart';
 import 'coding_prompt_action.dart';
+import 'coding_read_prompt.dart';
 import 'coding_registry_api.dart';
 import 'coding_retrieve_policy.dart';
+import 'coding_screen_design.dart';
 import 'coding_symbol_format.dart';
 import 'coding_symbol_index.dart';
 import 'coding_text_file.dart';
@@ -66,12 +69,16 @@ const codingFixedPromptRequestChars = 400;
 String codingFixedPromptCompletion(List<CodingPromptAction> actions) {
   final set = actions.toSet();
   final buf = StringBuffer();
+  var example = '';
   if (set.contains(CodingPromptAction.taskEvaluate)) {
     buf.write(
       '「判定: 要修正」または「判定: このまま」を書いてください。'
       '指摘を1行以上書いてください。'
       'Begin/End Patch は禁止です。',
     );
+    example = CodingCompletionPrompt.evaluateExample;
+  } else if (set.contains(CodingPromptAction.wireframeUi)) {
+    buf.write(codingScreenDesignCompletionText);
   } else if (set.contains(CodingPromptAction.taskDecompose)) {
     buf.write(
       '最初に「目的:」で、何を達成するタスクかを1〜2文書いてください。'
@@ -79,6 +86,7 @@ String codingFixedPromptCompletion(List<CodingPromptAction> actions) {
       '各行は「（新規|既存）相対パス — 何をするか」です。'
       'Begin/End Patch は禁止です。',
     );
+    example = CodingCompletionPrompt.decomposeExample;
   } else if (_wantsPatch(set)) {
     final update =
         set.contains(CodingPromptAction.expectFixProposal) ||
@@ -88,9 +96,14 @@ String codingFixedPromptCompletion(List<CodingPromptAction> actions) {
         set.contains(CodingPromptAction.expectFileOutput) ||
         set.contains(CodingPromptAction.expectDocumentCreate) ||
         set.contains(CodingPromptAction.reproduceError);
+    example = update && add
+        ? '${CodingCompletionPrompt.updateExample}\n\n${CodingCompletionPrompt.addExample}'
+        : add
+        ? CodingCompletionPrompt.addExample
+        : CodingCompletionPrompt.updateExample;
     if (update && add) {
       buf.write(
-        '既に読んだ本文で Begin/End Patch を出してください。'
+        '手元の本文で Begin/End Patch を出してください。'
         '必ず *** End Patch で閉じる。既存の修正は Update File、新規ファイルは Add File です。'
         'Add File のパスはディレクトリ付きです。ファイル名だけは不可です。',
       );
@@ -99,19 +112,19 @@ String codingFixedPromptCompletion(List<CodingPromptAction> actions) {
           !set.contains(CodingPromptAction.expectFileOutput) &&
           !set.contains(CodingPromptAction.expectDocumentCreate)) {
         buf.write(
-          '既に読んだ本文で Begin/End Patch を出してください。必ず *** End Patch で閉じる。'
+          '手元の本文で Begin/End Patch を出してください。必ず *** End Patch で閉じる。'
           'エラー再現用は Add File（test/ 配下のディレクトリ付き相対パス）です。'
           '本番コードの Update はこのターンでは出さないでください。',
         );
       } else {
         buf.write(
-          '既に読んだ本文で Begin/End Patch を出してください。必ず *** End Patch で閉じる。'
+          '手元の本文で Begin/End Patch を出してください。必ず *** End Patch で閉じる。'
           '新規は Add File です。パスはディレクトリ付きの相対パスです。ファイル名だけは不可です。',
         );
       }
     } else {
       buf.write(
-        '既に読んだ本文で Begin/End Patch を出してください。必ず *** End Patch で閉じる。'
+        '手元の本文で Begin/End Patch を出してください。必ず *** End Patch で閉じる。'
         '既存の修正は Update File です。',
       );
     }
@@ -125,10 +138,16 @@ String codingFixedPromptCompletion(List<CodingPromptAction> actions) {
   } else if (set.contains(CodingPromptAction.programAnalyze)) {
     buf.write('説明だけを書いてください。Begin/End Patch は禁止です。');
   } else {
-    buf.write('持っている内容で、この依頼を完了してください。');
+    buf.write(CodingCompletionPrompt.plainAnswer);
   }
   if (set.contains(CodingPromptAction.concise)) {
     buf.write('回答は短く簡潔に。');
+  }
+  if (example.isNotEmpty) {
+    buf
+      ..writeln()
+      ..writeln('出力の例（中身は依頼に合わせて書き換える）:')
+      ..write(example);
   }
   return buf.toString();
 }
@@ -137,6 +156,7 @@ String codingFixedPromptCompletion(List<CodingPromptAction> actions) {
 bool codingFixedPromptHasCompletionShape(List<CodingPromptAction> actions) {
   final set = actions.toSet();
   return set.contains(CodingPromptAction.taskEvaluate) ||
+      set.contains(CodingPromptAction.wireframeUi) ||
       set.contains(CodingPromptAction.taskDecompose) ||
       _wantsPatch(set) ||
       set.contains(CodingPromptAction.programAnalyze);
@@ -162,6 +182,9 @@ bool codingReplyMissesFixedPrompt(
   final text = reply.trim();
   if (set.contains(CodingPromptAction.taskEvaluate)) {
     return !RegExp(r'判定\s*[:：]\s*(?:要修正|このまま)').hasMatch(text);
+  }
+  if (set.contains(CodingPromptAction.wireframeUi)) {
+    return !codingScreenDesignReplyIsComplete(text, strict: false);
   }
   if (set.contains(CodingPromptAction.taskDecompose)) {
     final hasPurpose = RegExp(r'目的\s*[:：]').hasMatch(text);
@@ -208,6 +231,7 @@ bool codingReplyHasBrokenPatchFormat(String reply) {
 /// 説明だけの＋は、閉じ忘れの Patch を完成させない。
 bool codingMayRetryUnclosedPatch(List<CodingPromptAction> actions) {
   final set = actions.toSet();
+  if (set.contains(CodingPromptAction.wireframeUi)) return false;
   if (set.contains(CodingPromptAction.taskDecompose)) return false;
   if (set.contains(CodingPromptAction.taskEvaluate)) return false;
   if (set.contains(CodingPromptAction.programAnalyze) && !_wantsPatch(set)) {
@@ -224,10 +248,10 @@ String codingUnclosedPatchCloseMessage({
   final buf = StringBuffer()
     ..writeln('【アプリ】')
     ..writeln('*** Begin Patch はありましたが *** End Patch が無いため、カードは0件です。')
-    ..writeln('read_file・list_dir・grep・不足: は書かない。')
+    ..writeln(CodingReadPrompt.forbidAll)
     ..writeln('同じ修正を *** Begin Patch から *** End Patch まで書き直してください。')
     ..writeln('各 Patch に *** Update File: 相対パス または *** Add File: 相対パス を必ず書く。')
-    ..writeln('完了の形に従う。')
+    ..writeln('【完了の形】')
     ..writeln(codingFixedPromptCompletion(fixedPrompts));
   _writeRequestAndPromptLabels(
     buf,
@@ -248,12 +272,12 @@ String codingHeaderlessPatchRepairMessage({
       '*** Begin Patch 〜 *** End Patch はありましたが、'
       '*** Update File: または *** Add File: の行が無いため、カードは0件です。',
     )
-    ..writeln('read_file・list_dir・grep・不足: は書かない。')
+    ..writeln(CodingReadPrompt.forbidAll)
     ..writeln('同じ修正を書き直す。各 Patch の2行目は次のどちらか:')
     ..writeln('- *** Update File: ワークスペース相対パス')
     ..writeln('- *** Add File: ディレクトリ付き相対パス')
     ..writeln('そのあと -/+ 行。最後に *** End Patch。')
-    ..writeln('完了の形に従う。')
+    ..writeln('【完了の形】')
     ..writeln(codingFixedPromptCompletion(fixedPrompts));
   _writeRequestAndPromptLabels(
     buf,
@@ -300,6 +324,7 @@ void _writeRequestAndPromptLabels(
       ..writeln(request);
   }
   const shown = [
+    CodingPromptAction.wireframeUi,
     CodingPromptAction.taskDecompose,
     CodingPromptAction.taskEvaluate,
     CodingPromptAction.expectFixProposal,
@@ -350,12 +375,13 @@ String codingReadStepLimitCheckMessage(
   }
   buf.writeln(
     forbidReadFile
-        ? 'read_file・list_dir・grep・不足: は書かない。'
+        ? '${CodingReadPrompt.forbidAll}'
               '行番号は【既読の本文】の1行目から数える。'
-              '完了の形に従う。'
-        : 'これらのパスは read_file しない。'
-              'まだ開いていないパスが必要なら、そのパスだけ read_file する。'
-              '足りているなら完了の形に従う。',
+              '末尾の【完了の形】を書く。'
+              '${CodingCompletionPrompt.cannotComplete}'
+        : '${CodingReadPrompt.forbidReread}'
+              '${CodingCompletionPrompt.insufficientRead}'
+              '${CodingCompletionPrompt.sufficient}',
   );
   _writeRequestAndPromptLabels(
     buf,
@@ -383,15 +409,16 @@ String codingReadStepLimitRetryMessage({
   if (!allowUnreadReads) {
     final read = _sortedPaths(alreadyRead);
     if (read.isEmpty) {
-      buf.writeln('read_file・list_dir・grep・不足: は書かない。');
+      buf.writeln(CodingReadPrompt.forbidAll);
     } else {
       buf
-        ..writeln('次のファイルはもう読んである。read_file・list_dir・grep・不足: は書かない。')
+        ..writeln('次のファイルはもう読んである。${CodingReadPrompt.forbidAll}')
         ..writeln(read.map((path) => '- $path').join('\n'));
     }
     buf
       ..writeln('行番号は上の【既読の本文】の1行目から数える。')
-      ..writeln('完了の形に従う。')
+      ..writeln(CodingCompletionPrompt.cannotComplete)
+      ..writeln('【完了の形】')
       ..writeln(codingFixedPromptCompletion(fixedPrompts));
   } else {
     buf.writeln(
@@ -426,21 +453,23 @@ bool codingReplyStillRequestsReads(String reply) {
 
 /// 自動実行 ON かつ read_file 禁止の system 末尾。人が渡した本文で Patch を書く。
 const codingAutoExecuteNoReadFileSuffix = '''
-【自動実行】read_file は出さない。本文は人が添付したファイルか、アプリが開いて渡した本文だけを使う。行番号はその本文の1行目から数える。
-足りないファイルはツールにせず、次の形だけを書く:
+【自動実行】この送信の読み取りの規則。上の system にある read_file の説明より、この規則を優先する。
+${CodingReadPrompt.forbidReadFile}
+本文は人が添付したファイルか、アプリが開いて渡した本文だけを使う。行番号はその本文の1行目から数える。
+不足: の書き方（この形だけ）:
 不足:
 相対/パス.dart
-アプリは有効なパスをこのターンで1回だけ開く。開いたあとは完了の形を書く。list_dir と grep で本文の代わりにしない。
-ライブラリ API は hover / go_to_definition で確認してよい（推測禁止）。
-説明・使い方がローカルで足りないときだけ fetch_library_docs を使ってよい。
+アプリは有効なパスをこのターンで1回だけ開く。開いたあとは完了の形を書く。
+${CodingCompletionPrompt.sufficient}
+外部パッケージの API は推測しない。使い方が絡むときは先に fetch_library_docs で説明を取り、hover / go_to_definition でシグネチャを確認する。fetch_library_docs が使えないときは hover / go_to_definition だけで確認する。
 版付きの存在確認は check_package_api を使ってよい。
 ''';
 
 /// 自動実行 ON かつ read_file 許可の system 末尾。
 const codingAutoExecuteAllowReadFileSuffix = '''
 【自動実行】Update／Add は自動で書く。調査は list_dir / grep / read_file とシンボルツール（hover / go_to_definition 等）を使ってよい。
-外部パッケージの API は学習データで推測せず、hover または go_to_definition で確認してから Patch する。
-説明・使い方がローカルで足りないときだけ fetch_library_docs を使ってよい。
+${CodingCompletionPrompt.sufficient}
+外部パッケージの API は学習データで推測しない。使い方が絡むときは先に fetch_library_docs で説明を取り、hover または go_to_definition でシグネチャを確認してから Patch する。fetch_library_docs が使えないときは hover / go_to_definition だけで確認する。
 版付きの存在確認は check_package_api を使ってよい。
 ''';
 
@@ -517,8 +546,9 @@ List<String> codingFreshShortagePaths({
 String codingSuppliedFileBodies(List<({String path, String body})> reads) {
   final buf = StringBuffer()
     ..writeln('【既読の本文】')
-    ..writeln('次が渡された本文です。read_file は出さない。行番号はこの本文の1行目から数える。')
-    ..writeln('不足: は書かない。渡したファイルだけを直す。一覧に無いパスは書かない。')
+    ..writeln('次が渡された本文です。行番号はこの本文の1行目から数える。')
+    ..writeln(CodingReadPrompt.forbidAll)
+    ..writeln('渡したファイルだけを直す。一覧に無いパスは書かない。')
     ..writeln();
   for (final read in reads) {
     buf
@@ -534,14 +564,17 @@ const codingPostInspectUnreadRounds = 2;
 
 /// 検査・再指示の system に足す。既読の読み直しだけを禁じ、未着手のパスは読む（組み込み）。
 const codingDeliverableSystemSuffixBuiltIn =
-    '【この送信】一覧の既読パスは read_file しない。'
-    'まだ開いていないパスが必要なら、そのパスだけ read_file する。'
-    '足りているなら完了の形だけを書く。';
+    '【この送信】${CodingReadPrompt.forbidReread}'
+    '${CodingCompletionPrompt.insufficientRead}'
+    '${CodingCompletionPrompt.sufficient}';
 
 /// 本文を渡したあとの検査・再指示。開く前の `不足:` の型を取り消す（組み込み）。
 const codingDeliverableCloseSystemSuffixBuiltIn =
-    '【この送信】行番号は read_file ではなく、上の【既読の本文】の1行目から数える。'
-    '不足:・read_file・list_dir・grep は書かない。完了の形だけを書く。';
+    '【この送信】上の system にある読み取りの説明より、この規則を優先する。'
+    '行番号は read_file ではなく、上の【既読の本文】の1行目から数える。'
+    '${CodingReadPrompt.forbidAll}'
+    'この送信の【完了の形】だけを書く。'
+    '${CodingCompletionPrompt.cannotComplete}';
 
 /// 検査・再指示の system に足す。既読の読み直しだけを禁じ、未着手のパスは読む。
 String get codingDeliverableSystemSuffix => CodingCustomPrompts.apply(
@@ -600,8 +633,9 @@ String codingAlreadySuppliedCloseMessage({
     buf.writeln(read.map((path) => '- $path').join('\n'));
   }
   buf
-    ..writeln('read_file・list_dir・grep・不足: は書かない。')
-    ..writeln('完了の形に従う。')
+    ..writeln(CodingReadPrompt.forbidAll)
+    ..writeln(CodingCompletionPrompt.cannotComplete)
+    ..writeln('【完了の形】')
     ..writeln(codingFixedPromptCompletion(fixedPrompts));
   _writeRequestAndPromptLabels(
     buf,
@@ -719,7 +753,7 @@ String codingReadBatchReport(
     buf.writeln('このターンで開けた read_file はまだありません。');
   } else {
     buf
-      ..writeln('次のファイルはもう読んである。既読のパスは read_file しない。')
+      ..writeln('次のファイルはもう読んである。${CodingReadPrompt.forbidReread}')
       ..writeln(read.map((path) => '- $path').join('\n'));
   }
   if (later.isNotEmpty) {
@@ -731,15 +765,14 @@ String codingReadBatchReport(
   }
   buf.writeln(
     'このバッチで指定された新規の read_file は開き終えた。'
-    'まだ開いていない別のパスが必要なら、そのパスだけ read_file する。',
+    '${CodingCompletionPrompt.insufficientRead}',
   );
   final done = completion.trim();
+  buf.writeln(CodingCompletionPrompt.sufficient);
   if (done.isNotEmpty) {
     buf
-      ..writeln('足りているなら、次に従う。')
+      ..writeln('【完了の形】')
       ..writeln(done);
-  } else {
-    buf.writeln('足りているなら、持っている本文で指示を完了してください。');
   }
   return buf.toString().trimRight();
 }

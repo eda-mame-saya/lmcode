@@ -9,8 +9,10 @@ abstract final class CodingFenceParser {
     multiLine: true,
   );
 
+  /// Begin の直後は改行。小さいモデルが改行を落として
+  /// `*** Begin Patch *** Update File: パス` と同じ行に続けても読む（見出しは group(1) の先頭に残る）。
   static final _patchBlock = RegExp(
-    r'\*\*\* Begin Patch\s*\n([\s\S]*?)\*\*\* End Patch',
+    r'\*\*\* Begin Patch(?:\s*\n|[ \t]+(?=\*\*\*[ \t]+(?:Update|Add)[ \t]+File))([\s\S]*?)\*\*\* End Patch',
     multiLine: true,
   );
 
@@ -88,6 +90,9 @@ abstract final class CodingFenceParser {
       body = body.substring(2);
     } else if (body.startsWith('\n')) {
       body = body.substring(1);
+    } else {
+      // `*** Begin Patch *** Update File: …` と同じ行に続いた見出しを行頭へ戻す。
+      body = body.replaceFirst(RegExp(r'^[ \t]+(?=\*\*\*)'), '');
     }
     if (!_isSalvageablePatchBody(body)) return null;
     return (start: last.start, body: body);

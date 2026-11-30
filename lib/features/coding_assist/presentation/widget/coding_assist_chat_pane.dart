@@ -291,6 +291,8 @@ class _ChatPane extends StatelessWidget {
                     ),
             ),
             if (!historyOpen)
+              _ScreenDesignCardList(cards: state.screenDesignCards),
+            if (!historyOpen)
               _PatchCardListFold(
                 threadId: state.thread?.id,
                 patches: state.pendingPatches,
@@ -453,6 +455,7 @@ class _ChatPane extends StatelessWidget {
                             case CodingPromptAction.fetchLatestDocs:
                             case CodingPromptAction.fetchUrlInvestigate:
                             case CodingPromptAction.taskDecompose:
+                            case CodingPromptAction.wireframeUi:
                             case CodingPromptAction.runFlutterVerify:
                               _togglePromptAction(context, action);
                           }
@@ -875,6 +878,10 @@ class _BubbleState extends State<_Bubble> {
                   fontSize: fontSize,
                   color: colors.contentForeground,
                   height: 1.4,
+                  // 罫線の下絵は、等幅でないと列が崩れて見える。
+                  fontFamily: RegExp(r'[┌┐└┘├┤┬┴┼│─]').hasMatch(userText)
+                      ? 'monospace'
+                      : null,
                 ),
               ),
           ],
@@ -1027,6 +1034,7 @@ IconData _historyChipIcon(CodingHistoryChipKind kind) {
     CodingHistoryChipKind.file => Icons.description_outlined,
     CodingHistoryChipKind.selection => Icons.short_text,
     CodingHistoryChipKind.folder => Icons.account_tree_outlined,
+    CodingHistoryChipKind.screenDesign => Icons.web_asset_outlined,
   };
 }
 
