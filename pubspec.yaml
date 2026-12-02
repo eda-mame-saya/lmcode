@@ -57,6 +57,13 @@ dependencies:
   intl: ^0.20.3
   flutter_colorpicker: ^1.1.0
 
+# re_editor は macOS の日本語 IME 変換で未確定文字が二重表示される問題の独自修正版
+# （packages/re_editor）を使う。上流修正後は削除して pub.dev 版へ戻す。
+# 手順: document/基本設計/16_依存ライブラリ独自修正_保守方針.md
+dependency_overrides:
+  re_editor:
+    path: packages/re_editor
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

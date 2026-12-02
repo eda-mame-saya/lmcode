@@ -1,0 +1,89 @@
+diff -ru upstream-0.10.0/lib/src/_code_input.dart patched/lib/src/_code_input.dart
+--- upstream-0.10.0/lib/src/_code_input.dart	2026-10-10 03:19:23
++++ patched/lib/src/_code_input.dart	2026-12-01 11:55:46
+@@ -133,6 +133,10 @@
+ 
+   @override
+   void updateEditingValueWithDeltas(List<TextEditingDelta> textEditingDeltas) {
++    if (kUseFullStateTextInput) {
++      // LMCODE-PATCH(re_editor-ime-macos): 全文状態方式では差分は来ない。
++      return;
++    }
+     if (_updateCausedByFloatingCursor) {
+       // This is necessary because otherwise the content of the line where the floating cursor was started
+       // will be pasted over to the line where the floating cursor was stopped.
+@@ -186,10 +190,49 @@
+     // _Trace.end('updateEditingValue all');
+   }
+ 
++  // LMCODE-PATCH(re_editor-ime-macos): 全文状態方式（kUseFullStateTextInput）。
++  // 差分モデルでは未確定文字が二重になるため、macOS ではこちらで受ける。
+   @override
+   void updateEditingValue(TextEditingValue textEditingValue) {
++    if (!kUseFullStateTextInput) {
++      return;
++    }
++    if (_updateCausedByFloatingCursor) {
++      _updateCausedByFloatingCursor = false;
++      return;
++    }
++    final TextEditingValue? old = _remoteEditingValue;
++    if (textEditingValue == old) {
++      return;
++    }
++    _remoteEditingValue = textEditingValue;
++    if (old != null && _isSingleNewlineInsertion(old.text, textEditingValue.text)) {
++      // 差分版の「'\n' 挿入 → applyNewLine」分岐と同じ挙動を維持する。
++      _controller.applyNewLine();
++      notifyListeners();
++      return;
++    }
++    _controller.edit(textEditingValue);
++    notifyListeners();
+   }
+ 
++  /// [before] から [after] への変化が、改行 1 文字の純粋な挿入か。
++  bool _isSingleNewlineInsertion(String before, String after) {
++    if (after.length != before.length + 1) {
++      return false;
++    }
++    int prefix = 0;
++    while (prefix < before.length && before.codeUnitAt(prefix) == after.codeUnitAt(prefix)) {
++      prefix++;
++    }
++    int suffix = 0;
++    while (suffix < before.length - prefix &&
++        before.codeUnitAt(before.length - 1 - suffix) == after.codeUnitAt(after.length - 1 - suffix)) {
++      suffix++;
++    }
++    return before.length == prefix + suffix && after.codeUnitAt(prefix) == 0x0A;
++  }
++
+   @override
+   void updateFloatingCursor(RawFloatingCursorPoint point) {
+     _updateCausedByFloatingCursor = true;
+@@ -442,7 +485,8 @@
+       final TextInputConnection connection = TextInput.attach(this,
+         _TextInputConfiguration(
+           flutterViewId: View.maybeOf(context)?.viewId ?? 0,
+-          enableDeltaModel: true,
++          // LMCODE-PATCH(re_editor-ime-macos): macOS は全文状態方式。
++          enableDeltaModel: !kUseFullStateTextInput,
+           inputAction: TextInputAction.newline,
+           autocorrect: false,
+           smartDashesType: SmartDashesType.disabled,
+diff -ru upstream-0.10.0/lib/src/_consts.dart patched/lib/src/_consts.dart
+--- upstream-0.10.0/lib/src/_consts.dart	2026-10-10 03:19:23
++++ patched/lib/src/_consts.dart	2026-12-01 11:57:04
+@@ -3,3 +3,11 @@
+ final kIsMacOS = defaultTargetPlatform == TargetPlatform.macOS;
+ final kIsAndroid = defaultTargetPlatform == TargetPlatform.android;
+ final kIsIOS = defaultTargetPlatform == TargetPlatform.iOS;
++
++// LMCODE-PATCH(re_editor-ime-macos): macOS では差分（delta）モデルを使わず、
++// IME が送る全文状態（TextInputClient.updateEditingValue）で本文を更新する。
++// 理由: macOS エンジンは setMarkedText で選択範囲が空でないとき（日本語変換の
++// 文節選択中）、置換範囲に composing ではなく選択範囲を入れた差分を送るため、
++// 差分適用すると未確定文字の後半が二重になる。
++// 詳細: document/基本設計/16_依存ライブラリ独自修正_保守方針.md
++final kUseFullStateTextInput = kIsMacOS;

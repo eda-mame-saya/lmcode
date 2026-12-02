@@ -15,5 +15,9 @@ licensed; see in-app OSS licenses and upstream projects):
 GGUF model weights are not included in this distribution. Users supply their
 own models and are responsible for complying with each model's license terms.
 
+- re_editor (MIT, Copyright (c) 2024 Reqable) — https://github.com/reqable/re-editor
+  A modified copy based on version 0.10.0 is bundled at packages/re_editor
+  (macOS IME input fix). See document/基本設計/16_依存ライブラリ独自修正_保守方針.md
+
 Flutter / Dart package licenses are listed in the in-app OSS license screen
 and in each package's upstream LICENSE.

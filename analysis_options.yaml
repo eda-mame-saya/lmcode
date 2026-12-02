@@ -12,6 +12,7 @@ analyzer:
     - build/**
     - windows/**
     - macos/**
+    - packages/**
 include: package:flutter_lints/flutter.yaml
 
 linter:
