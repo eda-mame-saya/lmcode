@@ -162,12 +162,10 @@ abstract final class CodingFenceParser {
 
     // パッチ／tool のみの応答では全文をチャットに戻さない（差分カード側で見せる）
     // tool 呼び出し要約は次ターンの API 履歴でも「何をしたか」が分かるように残す
-    final summaryTools = [
-      ...executableTools,
-      ...proposePatchTools,
-    ];
-    final toolSummary =
-        summaryTools.isEmpty ? null : _formatToolCallsSummary(summaryTools);
+    final summaryTools = [...executableTools, ...proposePatchTools];
+    final toolSummary = summaryTools.isEmpty
+        ? null
+        : _formatToolCallsSummary(summaryTools);
     final String baseDisplay;
     if (display.isNotEmpty) {
       baseDisplay = display;
@@ -198,6 +196,14 @@ abstract final class CodingFenceParser {
       patches: patches,
       displayText: displayText,
     );
+  }
+
+  /// 自動適用中の吹き出し。確認カードを出さないので、カード操作の案内にしない。
+  static String displayWithoutApplyCards(String display) {
+    return display
+        .replaceAll('ファイル作成案を提案しました（下のカードから作成／却下できます）', 'ファイルを自動作成します')
+        .replaceAll('変更案を提案しました（下のカードから適用／却下できます）', '変更を自動適用します')
+        .replaceAll('変更案とファイル作成案を提案しました（下のカードから操作できます）', '変更とファイル作成を自動適用します');
   }
 
   /// 自由文中の閉じ Patch と、任意で末尾未閉じをカード候補にする。

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -6,6 +7,7 @@ import 'package:path/path.dart' as p;
 import '../../api_settings/domain/entities/local_llm_connection_settings.dart';
 import '../domain/gemma_mtp_draft.dart';
 import 'local_llm_runtime_paths.dart';
+import 'sidecar_health_wait.dart';
 
 /// llama-server の起動・待機・終了。
 /// アプリが自動起動したプロセスのみ管理する（手動起動分は触らない）。
@@ -31,6 +33,7 @@ class LocalLlmServerLauncher {
         isHealthy,
     LocalLlmConnectionSettings? previous,
     void Function(String message)? onStatus,
+    void Function(Duration remaining)? onHealthCountdown,
     bool waitForHealth = true,
   }) async {
     if (!settings.enabled) {
@@ -57,6 +60,7 @@ class LocalLlmServerLauncher {
       settings: settings,
       isHealthy: () => isHealthy(settings),
       onStatus: onStatus,
+      onHealthCountdown: onHealthCountdown,
       waitForHealth: waitForHealth,
       forceRestart: restartRelevantChanged,
     );
@@ -69,6 +73,7 @@ class LocalLlmServerLauncher {
     required LocalLlmConnectionSettings settings,
     required Future<bool> Function() isHealthy,
     void Function(String message)? onStatus,
+    void Function(Duration remaining)? onHealthCountdown,
     bool waitForHealth = true,
     bool forceRestart = false,
   }) async {
@@ -124,7 +129,6 @@ class LocalLlmServerLauncher {
       );
     }
 
-    onStatus?.call('llama-server を起動しています…');
     final binary = await resolveBinaryPath();
     if (binary == null) {
       throw StateError(
@@ -133,6 +137,7 @@ class LocalLlmServerLauncher {
         'PATH に通してください（macOS: brew install llama.cpp）。',
       );
     }
+    onStatus?.call('llama-server を起動しています（$binary）');
 
     if (modelPath == null) {
       final root = await LocalLlmRuntimePaths.resolveInstalledRoot();
@@ -159,8 +164,11 @@ class LocalLlmServerLauncher {
         'MTP 下書き係を併用します（${p.basename(draftPath)}）',
       );
     }
+    late final Process process;
+    final stderrTail = StringBuffer();
+    var processExited = false;
     try {
-      final process = await Process.start(
+      process = await Process.start(
         binary,
         <String>[
           '--host',
@@ -197,9 +205,20 @@ class LocalLlmServerLauncher {
       _ownedPid = process.pid;
       _ownedFingerprint = fingerprint;
       await _writePidFile(process.pid, draftPath: draftPath);
-      unawaited(process.stdout.drain<void>());
-      unawaited(process.stderr.drain<void>());
+      process.stdout.drain<void>().ignore();
+      process.stderr
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .listen((chunk) {
+        stderrTail.write(chunk);
+        if (stderrTail.length > 2000) {
+          final text = stderrTail.toString();
+          stderrTail
+            ..clear()
+            ..write(text.substring(text.length - 1500));
+        }
+      }, onError: (_, _) {});
       unawaited(process.exitCode.then((_) {
+        processExited = true;
         if (_ownedPid == process.pid) {
           _ownedProcess = null;
           _ownedPid = null;
@@ -218,15 +237,24 @@ class LocalLlmServerLauncher {
     if (!waitForHealth) return draftLabel;
 
     onStatus?.call('llama-server の準備を待っています（モデル読込）…');
-    final ok = await _waitHealthy(
+    final startedPid = process.pid;
+    final ok = await waitUntilSidecarHealthy(
       isHealthy,
       timeout: const Duration(seconds: 180),
+      onCountdown: onHealthCountdown,
+      shouldStop: () => processExited,
     );
     if (!ok) {
-      await stopOwnedProcess();
+      final detail = stderrTail.toString().trim();
+      final tail = detail.isEmpty ? '' : '\n$detail';
+      if (_ownedPid == startedPid) {
+        await stopOwnedProcess(onlyPid: startedPid);
+      }
       throw StateError(
-        'llama-server は起動しましたがヘルス確認がタイムアウトしました。'
-        ' ポート ${settings.port} の衝突や GGUF／メモリを確認してください。',
+        processExited
+            ? 'llama-server はモデル読込中に終了しました。$tail'
+            : 'llama-server は起動しましたがヘルス確認がタイムアウトしました。'
+                ' ポート ${settings.port} の衝突や GGUF／メモリを確認してください。$tail',
       );
     }
     onStatus?.call(
@@ -246,10 +274,12 @@ class LocalLlmServerLauncher {
       candidates.add(LocalLlmRuntimePaths.binaryPathUnder(installed));
     }
 
-    final cwd = Directory.current.path;
-    candidates.add(
-      p.join(cwd, 'document/llama_cpp調査/poc', LocalLlmRuntimePaths.binaryFileName),
-    );
+    if (!Platform.isWindows) {
+      candidates.addAll(const [
+        '/opt/homebrew/bin/llama-server',
+        '/usr/local/bin/llama-server',
+      ]);
+    }
 
     try {
       var dir = File(Platform.resolvedExecutable).parent;
@@ -262,13 +292,6 @@ class LocalLlmServerLauncher {
         dir = parent;
       }
     } catch (_) {}
-
-    if (!Platform.isWindows) {
-      candidates.addAll(const [
-        '/opt/homebrew/bin/llama-server',
-        '/usr/local/bin/llama-server',
-      ]);
-    }
 
     for (final path in candidates) {
       final file = File(path);
@@ -351,8 +374,6 @@ class LocalLlmServerLauncher {
         dir = parent;
       }
     } catch (_) {}
-    final cwd = Directory.current.path;
-    dirs.add(p.join(cwd, LocalLlmRuntimePaths.pocModelsDirectory));
     return dirs;
   }
 
@@ -369,21 +390,12 @@ class LocalLlmServerLauncher {
     return raw.isEmpty ? '127.0.0.1' : raw.split('/').first.split(':').first;
   }
 
-  Future<bool> _waitHealthy(
-    Future<bool> Function() isHealthy, {
-    required Duration timeout,
-  }) async {
-    final deadline = DateTime.now().add(timeout);
-    while (DateTime.now().isBefore(deadline)) {
-      if (await isHealthy()) return true;
-      await Future<void>.delayed(const Duration(milliseconds: 1000));
-    }
-    return false;
-  }
-
   static Future<void> shutdownOwnedForAppExit() => stopOwnedProcess();
 
-  static Future<void> stopOwnedProcess() async {
+  /// [onlyPid] を渡したとき、所有プロセスが別なら止めない。
+  /// 待ちがタイムアウトしたあと、利用者が別モデルを起動済みの場合にそれを殺さない。
+  static Future<void> stopOwnedProcess({int? onlyPid}) async {
+    if (onlyPid != null && _ownedPid != onlyPid) return;
     final process = _ownedProcess;
     final ownedPid = _ownedPid ?? process?.pid ?? await _readPidFile();
     _ownedProcess = null;

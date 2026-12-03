@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 
 import '../../api_settings/domain/entities/local_llm_connection_settings.dart';
 import '../domain/ai_generation_progress.dart';
@@ -12,8 +14,16 @@ class LocalLlmClient {
   LocalLlmClient({
     http.Client? httpClient,
     AiDebugLogStore? debugLog,
-  })  : _http = httpClient ?? http.Client(),
+  })  : _http = httpClient ?? _directLocalClient(),
         _debugLog = debugLog;
+
+  /// llama-server はループバックだけ。IDE の `HTTP_PROXY` に吸われないようにする。
+  static http.Client _directLocalClient() {
+    final io = HttpClient();
+    io.findProxy = (_) => 'DIRECT';
+    io.connectionTimeout = const Duration(seconds: 3);
+    return IOClient(io);
+  }
 
   final http.Client _http;
   final AiDebugLogStore? _debugLog;

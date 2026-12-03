@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import '../../api_settings/domain/entities/strata_connection_settings.dart';
+import 'sidecar_health_wait.dart';
 import 'strata_runtime_paths.dart';
 
 /// Strata（`strata serve`）の起動・待機・終了。
@@ -36,6 +37,7 @@ class StrataServerLauncher {
         isHealthy,
     StrataConnectionSettings? previous,
     void Function(String message)? onStatus,
+    void Function(Duration remaining)? onHealthCountdown,
     bool waitForHealth = true,
   }) async {
     if (!settings.enabled) {
@@ -56,6 +58,7 @@ class StrataServerLauncher {
       settings: settings,
       isHealthy: () => isHealthy(settings),
       onStatus: onStatus,
+      onHealthCountdown: onHealthCountdown,
       waitForHealth: waitForHealth,
       forceRestart: restartRelevantChanged,
     );
@@ -65,6 +68,7 @@ class StrataServerLauncher {
     required StrataConnectionSettings settings,
     required Future<bool> Function() isHealthy,
     void Function(String message)? onStatus,
+    void Function(Duration remaining)? onHealthCountdown,
     bool waitForHealth = true,
     bool forceRestart = false,
   }) async {
@@ -143,8 +147,10 @@ class StrataServerLauncher {
       'Strata を起動しています（$listenHost:${settings.port}）…',
     );
 
+    late final Process process;
+    var processExited = false;
     try {
-      final process = await Process.start(
+      process = await Process.start(
         cli,
         <String>[
           'serve',
@@ -174,9 +180,10 @@ class StrataServerLauncher {
           ? settings.modelId.trim()
           : modelFromConfig;
       await _writePidFile(process.pid);
-      unawaited(process.stdout.drain<void>());
-      unawaited(process.stderr.drain<void>());
+      process.stdout.drain<void>().ignore();
+      process.stderr.drain<void>().ignore();
       unawaited(process.exitCode.then((_) {
+        processExited = true;
         if (_ownedPid == process.pid) {
           _ownedProcess = null;
           _ownedPid = null;
@@ -197,12 +204,17 @@ class StrataServerLauncher {
     if (!waitForHealth) return;
 
     onStatus?.call('Strata の準備を待っています（モデル読込）…');
-    final ok = await _waitHealthy(
+    final startedPid = process.pid;
+    final ok = await waitUntilSidecarHealthy(
       isHealthy,
       timeout: const Duration(seconds: 300),
+      onCountdown: onHealthCountdown,
+      shouldStop: () => processExited,
     );
     if (!ok) {
-      await stopOwnedProcess();
+      if (_ownedPid == startedPid) {
+        await stopOwnedProcess(onlyPid: startedPid);
+      }
       throw StateError(
         'Strata は起動しましたがヘルス確認がタイムアウトしました。'
         ' ポート ${settings.port} の衝突やモデル／メモリを確認してください。',
@@ -263,7 +275,9 @@ class StrataServerLauncher {
 
   static Future<void> shutdownOwnedForAppExit() => stopOwnedProcess();
 
-  static Future<void> stopOwnedProcess() async {
+  /// [onlyPid] を渡したとき、所有プロセスが別なら止めない。
+  static Future<void> stopOwnedProcess({int? onlyPid}) async {
+    if (onlyPid != null && _ownedPid != onlyPid) return;
     final process = _ownedProcess;
     final ownedPid = _ownedPid ?? process?.pid ?? await _readPidFile();
     _ownedProcess = null;
@@ -328,18 +342,6 @@ class StrataServerLauncher {
       return raw.substring('https://'.length).split('/').first.split(':').first;
     }
     return raw.isEmpty ? '127.0.0.1' : raw.split('/').first.split(':').first;
-  }
-
-  Future<bool> _waitHealthy(
-    Future<bool> Function() isHealthy, {
-    required Duration timeout,
-  }) async {
-    final deadline = DateTime.now().add(timeout);
-    while (DateTime.now().isBefore(deadline)) {
-      if (await isHealthy()) return true;
-      await Future<void>.delayed(const Duration(milliseconds: 1000));
-    }
-    return false;
   }
 
   static Future<void> _writePidFile(int processPid) async {

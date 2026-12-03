@@ -32,6 +32,7 @@ final class CodingProposedPatch {
     this.stagedHighlightStart,
     this.stagedHighlightEnd,
     this.stagedKeptHunks = 0,
+    this.omitCard = false,
   });
 
   final String id;
@@ -70,6 +71,10 @@ final class CodingProposedPatch {
   /// staged 中に hunk 単位で Keep 済みの数（全 Undo 後に applied へ戻すか判定）。
   final int stagedKeptHunks;
 
+  /// 自動適用が書いた案。カード一覧には出さない（エディタの Keep／Undo は残す）。
+  /// 人が押さないと先へ進めないときだけ false に戻す。
+  final bool omitCard;
+
   bool get isStaged => status == CodingPatchStatus.staged;
 
   CodingProposedPatch copyWith({
@@ -88,6 +93,7 @@ final class CodingProposedPatch {
     int? stagedHighlightStart,
     int? stagedHighlightEnd,
     int? stagedKeptHunks,
+    bool? omitCard,
     bool clearStagedHighlight = false,
     bool clearStaged = false,
   }) {
@@ -124,6 +130,7 @@ final class CodingProposedPatch {
       stagedKeptHunks: clearStaged
           ? 0
           : (stagedKeptHunks ?? this.stagedKeptHunks),
+      omitCard: omitCard ?? this.omitCard,
     );
   }
 
@@ -146,6 +153,7 @@ final class CodingProposedPatch {
     if (stagedHighlightEnd != null) 'stagedHighlightEnd': stagedHighlightEnd,
     if (stagedKeptHunks > 0) 'stagedKeptHunks': stagedKeptHunks,
     if (errorMessage != null) 'errorMessage': errorMessage,
+    if (omitCard) 'omitCard': true,
   };
 
   factory CodingProposedPatch.fromJson(Map<String, dynamic> json) {
@@ -197,6 +205,7 @@ final class CodingProposedPatch {
       stagedHighlightStart: highlightOk ? highlightStart : null,
       stagedHighlightEnd: highlightOk ? highlightEnd : null,
       stagedKeptHunks: positiveInt(json['stagedKeptHunks']) ?? 0,
+      omitCard: json['omitCard'] == true,
     );
   }
 }
@@ -944,7 +953,10 @@ abstract final class CodingPatchApplier {
             line,
       ];
       if (missing.isNotEmpty) {
-        final shown = missing.take(3).map((line) => '  「${line.trim()}」').join('\n');
+        final shown = missing
+            .take(3)
+            .map((line) => '  「${line.trim()}」')
+            .join('\n');
         final more = missing.length > 3 ? '\n  ほか ${missing.length - 3} 行' : '';
         return CodingPatchFailure(
           kind: CodingPatchFailureKind.linesMissing,
@@ -1010,8 +1022,8 @@ abstract final class CodingPatchApplier {
 
     // 変更行のあいだにコメントが数行あっても同一箇所とみなす上限。
     const maxStep = 8;
-    final picked = _pickAnchoredLines(hits, maxStep: maxStep) ??
-        _pickSoleHits(hits);
+    final picked =
+        _pickAnchoredLines(hits, maxStep: maxStep) ?? _pickSoleHits(hits);
     if (picked == null) return null;
 
     final lines = List<String>.of(baseLines);

@@ -223,7 +223,8 @@ abstract final class CodingAgentFlow {
         !explicitPropose &&
         a.contains(CodingPromptAction.programAnalyze);
     final verifyOnly = verifyRequested && !explicitPropose && !decompose;
-    final freeform = !decompose && !explicitPropose && !analyzeOnly && !verifyOnly;
+    final freeform =
+        !decompose && !explicitPropose && !analyzeOnly && !verifyOnly;
 
     // Patch を出すか: ＋で明示 → 出す、指定なし → モデル任せ、それ以外 → 出さない。
     final writesDefinite = explicitPropose;
@@ -248,8 +249,7 @@ abstract final class CodingAgentFlow {
           : '文書だけの指示のため、analyze／test は走りません';
     } else if (!isFlutter) {
       if (verifyRequested) {
-        verifyStopNote =
-            '$kindLabel は Flutter ではないため、analyze／test は実行しません';
+        verifyStopNote = '$kindLabel は Flutter ではないため、analyze／test は実行しません';
       } else if (i.autoApply && expectsPatch) {
         verifySkipReason = '$kindLabel は Flutter ではないため、analyze／test は走りません';
       }
@@ -266,9 +266,7 @@ abstract final class CodingAgentFlow {
     CodingFlowLoop? loop;
 
     // 1. 送信
-    final picked = [
-      for (final action in i.actions) action.shortLabel,
-    ];
+    final picked = [for (final action in i.actions) action.shortLabel];
     final sendParts = <String>[
       if (draft.isNotEmpty) '「${_clip(draft, 36)}」',
       if (i.hasAttachments) '添付あり',
@@ -393,7 +391,7 @@ abstract final class CodingAgentFlow {
             CodingFlowStepKind.apply,
             'Patch を自動適用',
             detail:
-                'Update は適用、Add は作成。現状と合わないときは最大 ${i.maxReproposals} 回、自動で出し直し',
+                'Update は適用、Add は作成。確認カードは出さない。現状と合わないときは最大 ${i.maxReproposals} 回、自動で出し直し',
             conditional: writesMaybe,
           ),
         );
@@ -484,13 +482,20 @@ abstract final class CodingAgentFlow {
       );
     } else if (verifyStopNote != null) {
       steps.add(
-        CodingFlowStep(CodingFlowStepKind.skip, 'analyze／test は実行しない',
-            detail: verifyStopNote),
+        CodingFlowStep(
+          CodingFlowStepKind.skip,
+          'analyze／test は実行しない',
+          detail: verifyStopNote,
+        ),
       );
     } else if (verifySkipReason != null) {
       steps.add(
-        CodingFlowStep(CodingFlowStepKind.skip, 'analyze／test は走らない',
-            detail: verifySkipReason, conditional: writesMaybe),
+        CodingFlowStep(
+          CodingFlowStepKind.skip,
+          'analyze／test は走らない',
+          detail: verifySkipReason,
+          conditional: writesMaybe,
+        ),
       );
     }
 
@@ -561,7 +566,9 @@ abstract final class CodingAgentFlow {
       writes: writes,
       writesMaybe: writesMaybe,
       verifies: verifyRuns
-          ? (verifyIfWritten ? CodingFlowVerifies.ifWritten : CodingFlowVerifies.yes)
+          ? (verifyIfWritten
+                ? CodingFlowVerifies.ifWritten
+                : CodingFlowVerifies.yes)
           : CodingFlowVerifies.none,
       autoFixSets: verifyRuns && i.autoApply ? i.maxVerifySets : 0,
     );
@@ -574,8 +581,8 @@ abstract final class CodingAgentFlow {
       if (verifyRuns && i.autoApply) '検証 最大 ${i.maxVerifySets} セット',
       if (i.webModeLabel.isNotEmpty)
         'Web ${i.webModeLabel}'
-        '${i.communitySearch ? '（コミュニティ可）' : ''}'
-        '${i.failDrivenWeb ? '・失敗時事例検索' : ''}',
+            '${i.communitySearch ? '（コミュニティ可）' : ''}'
+            '${i.failDrivenWeb ? '・失敗時事例検索' : ''}',
       if (i.ragDepthLabel.isNotEmpty) 'ローカル ${i.ragDepthLabel}',
     ];
 
@@ -631,7 +638,7 @@ abstract final class CodingAgentFlow {
         i.autoApply ? CodingFlowStepKind.apply : CodingFlowStepKind.manual,
         i.autoApply ? '画面設計を自動保存' : '保存カードを確認して「保存」を押す',
         detail: i.autoApply
-            ? '画面ファイルと画面一覧を書く。修正は上書き保存'
+            ? '画面ファイルと画面一覧を書く。修正は上書き保存。確認カードは出さない'
             : '人の操作。押すまでファイルは作られません',
       ),
     ];

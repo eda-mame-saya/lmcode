@@ -9,9 +9,6 @@ abstract final class LocalLlmRuntimePaths {
   /// LMCode 直下の展開フォルダ名。
   static const installedFolderName = DriveSystemFolders.localLlm;
 
-  /// 開発用 PoC モデル置き場。
-  static const pocModelsDirectory = 'document/llama_cpp調査/poc/models';
-
   static String get binaryFileName =>
       Platform.isWindows ? 'llama-server.exe' : 'llama-server';
 

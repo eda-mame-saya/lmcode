@@ -26,6 +26,7 @@ class CodingLlmSidecarCoordinator {
     LocalLlmConnectionSettings? previousLocalLlm,
     StrataConnectionSettings? previousStrata,
     void Function(String message)? onStatus,
+    void Function(Duration remaining)? onHealthCountdown,
     bool waitForHealth = true,
   }) async {
     switch (settings.codingBackend) {
@@ -35,6 +36,7 @@ class CodingLlmSidecarCoordinator {
           previousLocalLlm: previousLocalLlm,
           previousStrata: previousStrata,
           onStatus: onStatus,
+          onHealthCountdown: onHealthCountdown,
           waitForHealth: waitForHealth,
         );
       case CodingLlmBackend.llamaCpp:
@@ -43,6 +45,7 @@ class CodingLlmSidecarCoordinator {
           previousLocalLlm: previousLocalLlm,
           previousStrata: previousStrata,
           onStatus: onStatus,
+          onHealthCountdown: onHealthCountdown,
           waitForHealth: waitForHealth,
         );
     }
@@ -53,6 +56,7 @@ class CodingLlmSidecarCoordinator {
     LocalLlmConnectionSettings? previousLocalLlm,
     StrataConnectionSettings? previousStrata,
     void Function(String message)? onStatus,
+    void Function(Duration remaining)? onHealthCountdown,
     required bool waitForHealth,
   }) async {
     String? error;
@@ -81,6 +85,7 @@ class CodingLlmSidecarCoordinator {
           ),
         ),
         onStatus: onStatus,
+        onHealthCountdown: onHealthCountdown,
         waitForHealth: waitForHealth,
       );
       return CodingLlmSidecarApplyResult(
@@ -106,6 +111,7 @@ class CodingLlmSidecarCoordinator {
     LocalLlmConnectionSettings? previousLocalLlm,
     StrataConnectionSettings? previousStrata,
     void Function(String message)? onStatus,
+    void Function(Duration remaining)? onHealthCountdown,
     required bool waitForHealth,
   }) async {
     String? error;
@@ -149,6 +155,7 @@ class CodingLlmSidecarCoordinator {
         previous: previousLocalLlm?.forServer(),
         isHealthy: _localLlmClient.isReachable,
         onStatus: onStatus,
+        onHealthCountdown: onHealthCountdown,
         waitForHealth: waitForHealth,
       );
       return CodingLlmSidecarApplyResult(

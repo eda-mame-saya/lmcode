@@ -452,7 +452,8 @@ bool codingReplyStillRequestsReads(String reply) {
 }
 
 /// 自動実行 ON かつ read_file 禁止の system 末尾。人が渡した本文で Patch を書く。
-const codingAutoExecuteNoReadFileSuffix = '''
+const codingAutoExecuteNoReadFileSuffix =
+    '''
 【自動実行】この送信の読み取りの規則。上の system にある read_file の説明より、この規則を優先する。
 ${CodingReadPrompt.forbidReadFile}
 本文は人が添付したファイルか、アプリが開いて渡した本文だけを使う。行番号はその本文の1行目から数える。
@@ -466,7 +467,8 @@ ${CodingCompletionPrompt.sufficient}
 ''';
 
 /// 自動実行 ON かつ read_file 許可の system 末尾。
-const codingAutoExecuteAllowReadFileSuffix = '''
+const codingAutoExecuteAllowReadFileSuffix =
+    '''
 【自動実行】Update／Add は自動で書く。調査は list_dir / grep / read_file とシンボルツール（hover / go_to_definition 等）を使ってよい。
 ${CodingCompletionPrompt.sufficient}
 外部パッケージの API は学習データで推測しない。使い方が絡むときは先に fetch_library_docs で説明を取り、hover または go_to_definition でシグネチャを確認してから Patch する。fetch_library_docs が使えないときは hover / go_to_definition だけで確認する。
@@ -578,15 +580,15 @@ const codingDeliverableCloseSystemSuffixBuiltIn =
 
 /// 検査・再指示の system に足す。既読の読み直しだけを禁じ、未着手のパスは読む。
 String get codingDeliverableSystemSuffix => CodingCustomPrompts.apply(
-      CodingCustomPromptId.deliverable,
-      codingDeliverableSystemSuffixBuiltIn,
-    );
+  CodingCustomPromptId.deliverable,
+  codingDeliverableSystemSuffixBuiltIn,
+);
 
 /// 本文を渡したあとの検査・再指示。開く前の `不足:` の型を取り消す。
 String get codingDeliverableCloseSystemSuffix => CodingCustomPrompts.apply(
-      CodingCustomPromptId.deliverableClose,
-      codingDeliverableCloseSystemSuffixBuiltIn,
-    );
+  CodingCustomPromptId.deliverableClose,
+  codingDeliverableCloseSystemSuffixBuiltIn,
+);
 
 /// 渡した本文のあとに、まだ `不足:` や読み取りを求めている応答か。
 ///
@@ -1215,8 +1217,7 @@ final class CodingAgentTools {
     final patches = CodingFenceParser.patchesFromProposePatchArgs(args);
     if (patches.isNotEmpty) {
       final paths = patches.map((p) => p.relativePath).join(', ');
-      return '変更案を受け付けました（$paths）。下のカードから適用／作成できます。'
-          '続けて read_file は不要です。';
+      return '変更案を受け付けました（$paths）。続けて read_file は不要です。';
     }
     if (input.contains('*** Begin Patch') &&
         !input.contains('*** End Patch') &&
@@ -1225,8 +1226,7 @@ final class CodingAgentTools {
           '*** Update File: または *** Add File: と -/+ を含め、'
           '*** End Patch まで書き直してください。';
     }
-    if (!input.contains('*** Update File') &&
-        !input.contains('*** Add File')) {
+    if (!input.contains('*** Update File') && !input.contains('*** Add File')) {
       return '*** Update File: または *** Add File: の行が無いためカード化できません。'
           '見出しを付けて Begin/End Patch を書き直してください。';
     }
@@ -1288,19 +1288,17 @@ final class CodingAgentTools {
   }
 
   bool get _registryAllowed =>
-      (capabilities?.docs ?? webLibraryDocsEnabled) &&
-      registryApiCheck != null;
+      (capabilities?.docs ?? webLibraryDocsEnabled) && registryApiCheck != null;
 
   Future<String> _checkPackageApi(Map<String, dynamic> args) async {
     if (!_registryAllowed) {
       return 'check_package_api は現在のパターン／設定では使えません。'
           'hover / go_to_definition で確認してください。';
     }
-    final library =
-        '${args['library'] ?? args['package'] ?? ''}'.trim();
+    final library = '${args['library'] ?? args['package'] ?? ''}'.trim();
     if (library.isEmpty) return 'library が空です';
-    final symbol =
-        '${args['symbol'] ?? args['api'] ?? args['member'] ?? ''}'.trim();
+    final symbol = '${args['symbol'] ?? args['api'] ?? args['member'] ?? ''}'
+        .trim();
     if (symbol.isEmpty) return 'symbol が空です（例: Client.get）';
     final version = '${args['version'] ?? ''}'.trim();
     final ecosystem = '${args['ecosystem'] ?? args['eco'] ?? 'auto'}'.trim();
@@ -1343,10 +1341,7 @@ final class CodingAgentTools {
     final log =
         '${args['log'] ?? args['error'] ?? args['text'] ?? args['content'] ?? ''}'
             .trim();
-    return codingOrganizeErrorLog(
-      log,
-      deep: capabilities?.localDeep ?? false,
-    );
+    return codingOrganizeErrorLog(log, deep: capabilities?.localDeep ?? false);
   }
 
   Future<String> _retrieveLocal(Map<String, dynamic> args) async {
