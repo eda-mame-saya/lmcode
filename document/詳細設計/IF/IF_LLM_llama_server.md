@@ -68,7 +68,7 @@ local_llm/
 └── models/*.gguf         … ユーザー取り込みのみ（同梱しない）。両 OS 共通
 ```
 
-PoC 参照: `document/llama_cpp調査/poc/`（`start_server.sh` の引数を起動契約の参考正とする）。
+起動引数の正は `LocalLlmServerLauncher`。バイナリは `LMCode/local_llm/`、無ければ Homebrew の `llama-server`。
 
 ### 4.2 起動タイミング
 
@@ -273,7 +273,6 @@ S11 から Ollama／Gemini UI は出さない（画面詳細どおり）。
 | 資料 | 役割 |
 |------|------|
 | `document/llama_cpp調査/方針_ローカルLLM_llama_cpp.md` | 方針・thinking・モデル帯 |
-| `document/llama_cpp調査/poc/` | 起動引数・疎通の参考実装 |
 | S11／S13／S07 | UI |
 
 ---

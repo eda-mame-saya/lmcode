@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lmcode/features/coding_assist/domain/coding_agent_tools.dart';
 import 'package:lmcode/features/coding_assist/domain/coding_fence_parser.dart';
+import 'package:lmcode/features/coding_assist/domain/coding_patch.dart';
 import 'package:lmcode/features/coding_assist/domain/coding_prompt_action.dart';
 
 /// End 忘れ救済と propose_patch からのカード化。
@@ -55,10 +56,10 @@ void main() {
 ''';
       final parsed = CodingFenceParser.parse(reply);
       expect(parsed.patches, hasLength(2));
-      expect(
-        parsed.patches.map((p) => p.relativePath).toList(),
-        ['lib/a.dart', 'lib/b.dart'],
-      );
+      expect(parsed.patches.map((p) => p.relativePath).toList(), [
+        'lib/a.dart',
+        'lib/b.dart',
+      ]);
     });
   });
 
@@ -78,7 +79,8 @@ void main() {
 
     test('End 忘れの input でも救済できる', () {
       final patches = CodingFenceParser.patchesFromProposePatchArgs({
-        'input': '*** Begin Patch\n'
+        'input':
+            '*** Begin Patch\n'
             '*** Add File: lib/new.dart\n'
             '@@\n'
             '+hello\n',
@@ -103,6 +105,25 @@ void main() {
         ]),
         isFalse,
       );
+    });
+  });
+
+  group('自動適用のカード案内', () {
+    test('パッチだけの案内を、カード操作の文にしない', () {
+      const raw = '変更案を提案しました（下のカードから適用／却下できます）';
+      expect(CodingFenceParser.displayWithoutApplyCards(raw), '変更を自動適用します');
+    });
+
+    test('omitCard は保存して戻る', () {
+      const patch = CodingProposedPatch(
+        id: 'p1',
+        relativePath: 'lib/a.dart',
+        rawDiff: '*** Update File: lib/a.dart',
+        omitCard: true,
+      );
+      final restored = CodingProposedPatch.fromJson(patch.toJson());
+      expect(restored.omitCard, isTrue);
+      expect(restored.copyWith(omitCard: false).omitCard, isFalse);
     });
   });
 }

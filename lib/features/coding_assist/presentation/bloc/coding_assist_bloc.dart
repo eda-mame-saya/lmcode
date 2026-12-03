@@ -204,6 +204,9 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
 
   bool _cancelRequested = false;
 
+  /// 起動処理の世代。設定画面から戻って再入場したとき、古い待ちの結果で上書きしない。
+  int _sidecarEpoch = 0;
+
   /// このターンで、自動実行の不足パスをアプリがすでに開いたか。
   bool _autoSuppliedNamedPaths = false;
 
@@ -477,7 +480,8 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       forceDocs: state.appliedPromptActions.contains(
         CodingPromptAction.fetchLatestDocs,
       ),
-      forceFetchUrl: _agentTurnForceFetchUrl ||
+      forceFetchUrl:
+          _agentTurnForceFetchUrl ||
           state.appliedPromptActions.contains(
             CodingPromptAction.fetchUrlInvestigate,
           ) ||
@@ -774,6 +778,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     CodingAssistStarted event,
     Emitter<CodingAssistState> emit,
   ) async {
+    final epoch = ++_sidecarEpoch;
     emit(state.copyWith(isLoading: true, clearError: true));
     String? error;
     String? mtpDraft;
@@ -839,18 +844,35 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       strata = settings.strata;
       codingBackend = settings.codingBackend;
 
-      final needSidecar = codingBackend == CodingLlmBackend.strata ||
-          llm.enabled;
-      if (needSidecar) {
-        emit(
-          state.copyWith(
-            isLlmBusy: true,
-            agentStatusMessage: codingBackend == CodingLlmBackend.strata
-                ? 'Strata を起動中（llama 停止）…'
-                : 'コーディング用モデルを起動中…',
-          ),
-        );
-      }
+      final needSidecar =
+          codingBackend == CodingLlmBackend.strata || llm.enabled;
+      // モデル待ちで画面全体を塞がない。ステータスだけ起動中にし、設定へは行ける。
+      emit(
+        state.copyWith(
+          isLoading: false,
+          isLlmBusy: needSidecar,
+          localLlm: llm,
+          strata: strata,
+          codingBackend: codingBackend,
+          uiFontSizes: uiFonts,
+          harness: harness,
+          patternSelection: patternSelection,
+          appliedPatternSystem: appliedPatternSystem,
+          webLibraryDocsEnabled: webLibraryDocs,
+          webCommunitySearchEnabled: webCommunitySearch,
+          webUrlFetchEnabled: webUrlFetch,
+          outboundErrorLogsEnabled: outboundErrorLogs,
+          autoSleepSettings: autoSleep,
+          indentSize: indentSize,
+          novelSettings: novelSettings,
+          promptFavorites: promptFavorites,
+          agentStatusMessage: needSidecar
+              ? (codingBackend == CodingLlmBackend.strata
+                    ? 'Strata を起動中（llama 停止）…'
+                    : 'コーディング用モデルを起動中…')
+              : 'ローカルLLMがOFFです',
+        ),
+      );
       final sidecar = await _sidecarCoordinator.apply(
         settings: settings,
         onStatus: (message) {
@@ -876,23 +898,26 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       error = error == null ? '$e' : '$error / $e';
     }
 
+    if (epoch != _sidecarEpoch) return;
+
     final agentReady = switch (codingBackend) {
       CodingLlmBackend.llamaCpp => llm.isCodingUsable,
       CodingLlmBackend.strata => strata.hasEndpoint,
     };
-    final effectiveStrataCtx =
-        (strataCtx != null && strataCtx > 0)
-            ? strataCtx
-            : StrataPresets.defaultContextSize;
-    final statusMessage = !agentReady
+    final effectiveStrataCtx = (strataCtx != null && strataCtx > 0)
+        ? strataCtx
+        : StrataPresets.defaultContextSize;
+    final statusMessage = error != null
+        ? 'モデルの起動に失敗しました'
+        : !agentReady
         ? (codingBackend == CodingLlmBackend.strata
-            ? 'Strata の接続先が未設定です'
-            : 'ローカルLLMがOFFです')
+              ? 'Strata の接続先が未設定です'
+              : 'ローカルLLMがOFFです')
         : codingBackend == CodingLlmBackend.strata
-            ? 'Strata 準備完了（${strata.baseUrl}・ctx $effectiveStrataCtx）'
-            : mtpDraft == null
-                ? 'コーディング用モデル準備完了'
-                : 'MTP 下書き係を併用します（$mtpDraft）';
+        ? 'Strata 準備完了（${strata.baseUrl}・ctx $effectiveStrataCtx）'
+        : mtpDraft == null
+        ? 'コーディング用モデル準備完了'
+        : 'MTP 下書き係を併用します（$mtpDraft）';
 
     emit(
       state.copyWith(
@@ -1378,11 +1403,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       final tabs = [
         for (final tab in state.openTabs)
           if (tab.relativePath == path)
-            CodingOpenTab(
-              relativePath: path,
-              content: text,
-              dirty: false,
-            )
+            CodingOpenTab(relativePath: path, content: text, dirty: false)
           else
             tab,
       ];
@@ -1467,7 +1488,10 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       if (index.kind == CodingWorkspaceKind.novel) {
         novelKeywords = await CodingNovelKeywords.ensureFile(root);
         // 新規作成した keywords.md を索引に載せる
-        index = await _scanWorkspace(root, forceKind: CodingWorkspaceKind.novel);
+        index = await _scanWorkspace(
+          root,
+          forceKind: CodingWorkspaceKind.novel,
+        );
       }
       final branch = await CodingGit.currentBranch(root);
       await _repository.rememberWorkspace(root);
@@ -1644,9 +1668,8 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     emit(
       state.copyWith(
         openTabs: next,
-        novelKeywordsContent: CodingNovelKeywords.isKeywordsPath(
-              event.relativePath,
-            )
+        novelKeywordsContent:
+            CodingNovelKeywords.isKeywordsPath(event.relativePath)
             ? event.content
             : null,
       ),
@@ -1677,9 +1700,8 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         state.copyWith(
           openTabs: next,
           workspaceStatusMessage: '保存しました',
-          novelKeywordsContent: CodingNovelKeywords.isKeywordsPath(
-                tab.relativePath,
-              )
+          novelKeywordsContent:
+              CodingNovelKeywords.isKeywordsPath(tab.relativePath)
               ? tab.content
               : null,
         ),
@@ -2222,6 +2244,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         }
 
         CodingScreenDesignCard? card;
+        var autoSaveDesign = false;
         if (adopted != null) {
           card = await _buildScreenDesignCard(
             root: root,
@@ -2233,10 +2256,21 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
           );
         }
         if (card != null) {
+          autoSaveDesign = state.localLlm.codingAutoApplyPatches;
+          try {
+            autoSaveDesign = (await _getConnectionSettings())
+                .localLlm
+                .codingAutoApplyPatches;
+          } catch (_) {}
+          final hideCard =
+              autoSaveDesign && !card.listBroken && !_cancelRequested;
+          if (hideCard) {
+            card = card.copyWith(omitCard: true);
+          }
           emit(
             state.copyWith(
               screenDesignCards: [...state.screenDesignCards, card],
-              agentStatusMessage: '画面設計の保存を提案しました',
+              agentStatusMessage: hideCard ? '画面設計を自動保存します' : '画面設計の保存を提案しました',
             ),
           );
         }
@@ -2267,16 +2301,11 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
                 : (adopted == null ? '下絵の形を読めませんでした（保存カードなし）' : '完了'),
           ),
         );
-        if (card != null && !_cancelRequested) {
-          var auto = state.localLlm.codingAutoApplyPatches;
-          try {
-            auto = (await _getConnectionSettings())
-                .localLlm
-                .codingAutoApplyPatches;
-          } catch (_) {}
-          if (auto && !card.listBroken) {
-            await _saveScreenDesignCard(card.id, emit, auto: true);
-          }
+        if (card != null &&
+            !_cancelRequested &&
+            autoSaveDesign &&
+            !card.listBroken) {
+          await _saveScreenDesignCard(card.id, emit, auto: true);
         }
       } catch (e) {
         emit(
@@ -2429,6 +2458,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
           status: CodingScreenDesignCardStatus.error,
           errorMessage: result.error ?? '保存できませんでした',
           needsListRebuild: result.needsListRebuild,
+          omitCard: false,
         ),
       );
       return;
@@ -2473,17 +2503,11 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       // 保存は済んでいる。表示の更新だけ失敗した。
     }
 
-    _setScreenDesignCard(
-      emit,
-      latest.copyWith(
-        status: CodingScreenDesignCardStatus.saved,
-        clearError: true,
-        needsListRebuild: false,
-        changes: result.changes.isEmpty ? null : result.changes,
-        warnings: result.warnings.isEmpty ? null : result.warnings,
-      ),
-    );
     if (auto) {
+      final cards = [
+        for (final c in state.screenDesignCards)
+          if (c.id != cardId) c,
+      ];
       final thread = state.thread;
       if (thread != null) {
         final note = CodingChatMessage(
@@ -2500,11 +2524,32 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         await _repository.saveThread(updated);
         if (!emit.isDone) {
           emit(
-            state.copyWith(thread: updated, agentStatusMessage: '画面設計を保存しました'),
+            state.copyWith(
+              thread: updated,
+              screenDesignCards: cards,
+              agentStatusMessage: '画面設計を保存しました',
+            ),
           );
         }
+      } else if (!emit.isDone) {
+        emit(
+          state.copyWith(
+            screenDesignCards: cards,
+            agentStatusMessage: '画面設計を保存しました',
+          ),
+        );
       }
     } else {
+      _setScreenDesignCard(
+        emit,
+        latest.copyWith(
+          status: CodingScreenDesignCardStatus.saved,
+          clearError: true,
+          needsListRebuild: false,
+          changes: result.changes.isEmpty ? null : result.changes,
+          warnings: result.warnings.isEmpty ? null : result.warnings,
+        ),
+      );
       emit(state.copyWith(agentStatusMessage: '画面設計を保存しました'));
     }
   }
@@ -2879,7 +2924,10 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       for (final p in state.pendingPatches)
         if (!dropIds.contains(p.id))
           limitIds.contains(p.id)
-              ? p.copyWith(errorMessage: _reproposeLimitMessage)
+              ? p.copyWith(
+                  errorMessage: _reproposeLimitMessage,
+                  omitCard: false,
+                )
               : p,
     ];
     final thread = state.thread?.copyWith(
@@ -3081,8 +3129,8 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
               'このパスは既に存在します。新規作成も別パスへの退避もしない。'
                   '【現状】を正として、提案の意図を *** Update File: $relativePath の文脈行＋-／+ で既存ファイルへ反映する。'
                   'Add File は出さない。置換範囲は書かない。'
-                      '新規挿入は位置必須（前後文脈、または挿入行）。'
-                      '文脈も挿入行も無い + だけの提案は禁止。',
+                  '新規挿入は位置必須（前後文脈、または挿入行）。'
+                  '文脈も挿入行も無い + だけの提案は禁止。',
             _CodingReproposeKind.addChooseNewPath =>
               'このパスは既に存在するため上書きしない。Update File にもしない。'
                   '同じ内容を、衝突しない別のディレクトリ付き相対パスの *** Add File で出し直す。'
@@ -3358,7 +3406,8 @@ $avoid$guidance
         forceDocs: state.appliedPromptActions.contains(
           CodingPromptAction.fetchLatestDocs,
         ),
-        forceFetchUrl: _agentTurnForceFetchUrl ||
+        forceFetchUrl:
+            _agentTurnForceFetchUrl ||
             state.appliedPromptActions.contains(
               CodingPromptAction.fetchUrlInvestigate,
             ) ||
@@ -3434,10 +3483,7 @@ $avoid$guidance
             ? null
             : ({required String query}) async {
                 final memos = await localRagStore.loadMemos(root);
-                return codingRetrieveUpstreamMemos(
-                  query: query,
-                  memos: memos,
-                );
+                return codingRetrieveUpstreamMemos(query: query, memos: memos);
               },
         registryApiCheck: registryChecker == null
             ? null
@@ -3659,9 +3705,7 @@ $avoid$guidance
           final parsed = CodingFenceParser.parse(reply);
           final assistantMsg = CodingChatMessage(
             role: CodingMessageRole.assistant,
-            content: parsed.displayText.trim().isEmpty
-                ? (parsed.toolCalls.isNotEmpty ? 'ツールを実行します…' : '（応答本文なし）')
-                : parsed.displayText,
+            content: _assistantBubbleText(parsed),
             at: DateTime.now(),
             // 次ステップの API には tool フェンス付きの生応答を渡す
             llmContent: reply,
@@ -3670,7 +3714,10 @@ $avoid$guidance
           final pendingBeforePatches = pending;
           if (parsed.patches.isNotEmpty) {
             // 調査ツールの前後で同じ Add File を繰り返してもカードは1枚。
-            pending = CodingFenceParser.mergePatches(pending, parsed.patches);
+            pending = CodingFenceParser.mergePatches(
+              pending,
+              _patchesOmittingCards(parsed.patches),
+            );
             pending = await _markExistingAddFiles(pending);
           }
 
@@ -3679,10 +3726,7 @@ $avoid$guidance
               parsed.patches.isNotEmpty &&
               parsed.toolCalls.isEmpty &&
               caps.docs) {
-            final misses = await _registryApiGuardMisses(
-              root,
-              parsed.patches,
-            );
+            final misses = await _registryApiGuardMisses(root, parsed.patches);
             if (misses.isNotEmpty) {
               registryGuardRetried = true;
               pending = pendingBeforePatches;
@@ -5227,15 +5271,16 @@ $avoid$guidance
     final parsed = CodingFenceParser.parse(reply);
     final assistantMsg = CodingChatMessage(
       role: CodingMessageRole.assistant,
-      content: parsed.displayText.trim().isEmpty
-          ? (parsed.toolCalls.isNotEmpty ? 'ツールを実行します…' : '（応答本文なし）')
-          : parsed.displayText,
+      content: _assistantBubbleText(parsed),
       at: DateTime.now(),
       llmContent: reply,
     );
     messages = [...messages, assistantMsg];
     if (parsed.patches.isNotEmpty) {
-      pending = CodingFenceParser.mergePatches(pending, parsed.patches);
+      pending = CodingFenceParser.mergePatches(
+        pending,
+        _patchesOmittingCards(parsed.patches),
+      );
       pending = await _markExistingAddFiles(pending);
     }
     final visiblePatches = pending
@@ -5406,8 +5451,8 @@ $avoid$guidance
     for (final call in calls) {
       if (_cancelRequested) break;
       final toolPath = '${call.args['path'] ?? ''}'.trim();
-      final toolLibrary = '${call.args['library'] ?? call.args['package'] ?? ''}'
-          .trim();
+      final toolLibrary =
+          '${call.args['library'] ?? call.args['package'] ?? ''}'.trim();
       final toolQuery =
           '${call.args['symbol'] ?? call.args['query'] ?? call.args['pattern'] ?? ''}'
               .trim();
@@ -5530,6 +5575,67 @@ $avoid$guidance
       if (_cancelRequested) break;
       await _approveCreateFileById(id, emit, auto: true);
     }
+    await _revealCancelledAutoPatches(emit);
+  }
+
+  /// 自動適用の変更案はカードにしない。人が止めた未適用分だけ、操作できるよう戻す。
+  Future<void> _revealCancelledAutoPatches(
+    Emitter<CodingAssistState> emit,
+  ) async {
+    if (!_cancelRequested || emit.isDone) return;
+    final hidden = state.pendingPatches.any(
+      (p) => p.omitCard && p.status == CodingPatchStatus.pending,
+    );
+    if (!hidden) return;
+    final pending = [
+      for (final p in state.pendingPatches)
+        if (p.omitCard && p.status == CodingPatchStatus.pending)
+          p.copyWith(omitCard: false)
+        else
+          p,
+    ];
+    final thread = state.thread?.copyWith(
+      pendingPatches: pending,
+      updatedAt: DateTime.now(),
+    );
+    if (thread != null) await _repository.saveThread(thread);
+    emit(state.copyWith(pendingPatches: pending, thread: thread));
+  }
+
+  /// 自動適用を止めて人に返すとき、その案のカードを一覧へ戻す。
+  Future<void> _revealPatchForHuman(
+    Emitter<CodingAssistState> emit,
+    String patchId,
+  ) async {
+    if (emit.isDone) return;
+    final pending = [
+      for (final p in state.pendingPatches)
+        if (p.id == patchId) p.copyWith(omitCard: false) else p,
+    ];
+    final thread = state.thread?.copyWith(
+      pendingPatches: pending,
+      updatedAt: DateTime.now(),
+    );
+    if (thread != null) await _repository.saveThread(thread);
+    if (!emit.isDone) {
+      emit(state.copyWith(pendingPatches: pending, thread: thread));
+    }
+  }
+
+  String _assistantBubbleText(CodingFenceParseResult parsed) {
+    final raw = parsed.displayText.trim();
+    final text = raw.isEmpty
+        ? (parsed.toolCalls.isNotEmpty ? 'ツールを実行します…' : '（応答本文なし）')
+        : raw;
+    if (!state.localLlm.codingAutoApplyPatches) return text;
+    return CodingFenceParser.displayWithoutApplyCards(text);
+  }
+
+  List<CodingProposedPatch> _patchesOmittingCards(
+    List<CodingProposedPatch> patches,
+  ) {
+    if (!state.localLlm.codingAutoApplyPatches) return patches;
+    return [for (final patch in patches) patch.copyWith(omitCard: true)];
   }
 
   /// 手動適用モード。新しく出た Update カードのうち「エディタに適用」が出るものを、
@@ -5654,8 +5760,10 @@ $avoid$guidance
         ? patch
         : patch.copyWith(relativePath: rel);
     bool applies(String base) =>
-        CodingPatchApplier.applyDetailed(baseContent: base, patch: working)
-            .status ==
+        CodingPatchApplier.applyDetailed(
+          baseContent: base,
+          patch: working,
+        ).status ==
         CodingPatchApplyStatus.applied;
 
     final open = state.openTabs
@@ -5688,10 +5796,8 @@ $avoid$guidance
     return (
       applies: false,
       alreadyApplied: bases.any(
-        (b) => CodingPatchApplier.isAlreadyApplied(
-          baseContent: b,
-          patch: working,
-        ),
+        (b) =>
+            CodingPatchApplier.isAlreadyApplied(baseContent: b, patch: working),
       ),
       failure: bases.isEmpty
           ? null
@@ -5705,12 +5811,18 @@ $avoid$guidance
   /// 現状にすでに反映されている提案は、失敗にも再提案にもせず、適用済みとして閉じる。
   Future<void> _markPatchesAlreadyApplied(
     Emitter<CodingAssistState> emit,
-    List<CodingProposedPatch> patches,
-  ) async {
+    List<CodingProposedPatch> patches, {
+    bool hideCard = false,
+  }) async {
     if (patches.isEmpty) return;
     var pending = state.pendingPatches;
     for (final patch in patches) {
-      pending = _withPatchStatus(pending, patch.id, CodingPatchStatus.applied);
+      pending = _withPatchStatus(
+        pending,
+        patch.id,
+        CodingPatchStatus.applied,
+        omitCard: hideCard ? true : null,
+      );
     }
     final thread = state.thread?.copyWith(
       pendingPatches: pending,
@@ -5741,7 +5853,10 @@ $avoid$guidance
     const msg = codingPackageInstallHandoffMessage;
     final pending = [
       for (final p in state.pendingPatches)
-        if (patchIds.contains(p.id)) p.copyWith(errorMessage: msg) else p,
+        if (patchIds.contains(p.id))
+          p.copyWith(errorMessage: msg, omitCard: false)
+        else
+          p,
     ];
     final thread = state.thread?.copyWith(
       pendingPatches: pending,
@@ -6199,8 +6314,7 @@ $avoid$guidance
           '${preload.map((file) => '- ${file.path}').join('\n')}',
         );
       }
-      if (webEvidence.trim().isNotEmpty &&
-          webEvidence.contains('【失敗駆動の事例検索')) {
+      if (webEvidence.trim().isNotEmpty && webEvidence.contains('【失敗駆動の事例検索')) {
         notes.add('（失敗駆動の事例検索を修正依頼に添付）');
       }
       final reread = notes.join('\n');
@@ -6276,11 +6390,7 @@ $avoid$guidance
       return codingFailDrivenSkippedNote('検索語を作れなかった');
     }
     if (!emit.isDone) {
-      emit(
-        state.copyWith(
-          agentStatusMessage: '失敗事例を検索中…',
-        ),
-      );
+      emit(state.copyWith(agentStatusMessage: '失敗事例を検索中…'));
     }
     final fetcher = CodingCommunitySearchFetcher();
     final hits = <({String query, String result})>[];
@@ -6291,10 +6401,7 @@ $avoid$guidance
           final result = await fetcher.search(query: query);
           hits.add((query: query, result: result));
         } catch (e) {
-          hits.add((
-            query: query,
-            result: '取得失敗: $e\nローカル調査で続行してください。',
-          ));
+          hits.add((query: query, result: '取得失敗: $e\nローカル調査で続行してください。'));
         }
       }
     } finally {
@@ -6328,12 +6435,7 @@ $avoid$guidance
       // Agent の報告は原因の説明が中心。次の手段はアプリが決めた文面で必ず添える。
       final next = _verifyNextStepsText(decision, result);
       if (next.isNotEmpty && !_cancelRequested && !emit.isDone) {
-        await _appendAssistantNotice(
-          emit,
-          next,
-          status: status,
-          localLlm: llm,
-        );
+        await _appendAssistantNotice(emit, next, status: status, localLlm: llm);
       }
       return;
     }
@@ -6613,6 +6715,7 @@ $avoid$guidance
       // 作成先はパッチの Add File パスのみ（左メニュー選択位置は使わない）。
       final rel = _normalizeWorkspacePath(patch.relativePath);
       if (rel.isEmpty) {
+        if (auto) await _revealPatchForHuman(emit, patchId);
         emit(state.copyWith(errorMessage: '作成できません: パスが空です'));
         return;
       }
@@ -6628,7 +6731,11 @@ $avoid$guidance
             pendingPatches: [
               for (final p in state.pendingPatches)
                 if (p.id == patch.id)
-                  p.copyWith(relativePath: rel, errorMessage: msg)
+                  p.copyWith(
+                    relativePath: rel,
+                    errorMessage: msg,
+                    omitCard: false,
+                  )
                 else
                   p,
             ],
@@ -6704,6 +6811,7 @@ $avoid$guidance
         patch.id,
         CodingPatchStatus.applied,
         relativePath: rel,
+        omitCard: auto ? true : null,
       );
       final thread = state.thread?.copyWith(
         pendingPatches: pending,
@@ -6728,6 +6836,7 @@ $avoid$guidance
         ),
       );
     } catch (e) {
+      if (auto) await _revealPatchForHuman(emit, patchId);
       emit(state.copyWith(errorMessage: 'ファイル作成失敗: $e'));
     }
   }
@@ -6751,6 +6860,7 @@ $avoid$guidance
     try {
       final rel = _normalizeWorkspacePath(patch.relativePath);
       if (rel.isEmpty) {
+        if (auto) await _revealPatchForHuman(emit, patchId);
         emit(state.copyWith(errorMessage: '適用できません: パスが空です'));
         return;
       }
@@ -6884,7 +6994,9 @@ $avoid$guidance
                 patch: workingPatch,
               ),
             )) {
-          await _markPatchesAlreadyApplied(emit, [workingPatch]);
+          await _markPatchesAlreadyApplied(emit, [
+            workingPatch,
+          ], hideCard: auto);
           return;
         }
         // 失敗の理由。再提案の指示とカードの案内に使う。
@@ -6910,7 +7022,11 @@ $avoid$guidance
               pendingPatches: [
                 for (final p in state.pendingPatches)
                   if (p.id == patch.id)
-                    p.copyWith(relativePath: rel, errorMessage: repeated)
+                    p.copyWith(
+                      relativePath: rel,
+                      errorMessage: repeated,
+                      omitCard: false,
+                    )
                   else
                     p,
               ],
@@ -6983,6 +7099,7 @@ $avoid$guidance
               status: CodingPatchStatus.staged,
               relativePath: rel,
               clearError: true,
+              omitCard: auto ? true : null,
               stagedBeforeContent: beforeContent,
               stagedAfterContent: nextContent,
               stagedHighlightStart: highlight?.start,
@@ -7022,6 +7139,7 @@ $avoid$guidance
         ),
       );
     } catch (e) {
+      if (auto) await _revealPatchForHuman(emit, patchId);
       emit(state.copyWith(errorMessage: '${auto ? '自動適用' : '適用'}失敗: $e'));
     }
   }
@@ -7208,7 +7326,9 @@ $avoid$guidance
       updatedAt: DateTime.now(),
     );
     if (thread != null) await _repository.saveThread(thread);
-    final remaining = resolved.remainingHunks <= 0 ? 0 : resolved.remainingHunks;
+    final remaining = resolved.remainingHunks <= 0
+        ? 0
+        : resolved.remainingHunks;
     emit(
       state.copyWith(
         openTabs: tabs,
@@ -7330,6 +7450,7 @@ $avoid$guidance
     CodingPatchStatus status, {
     String? relativePath,
     bool clearStaged = false,
+    bool? omitCard,
   }) {
     return [
       for (final p in patches)
@@ -7339,6 +7460,7 @@ $avoid$guidance
             relativePath: relativePath,
             clearError: true,
             clearStaged: clearStaged,
+            omitCard: omitCard,
           )
         else
           p,
@@ -8232,7 +8354,10 @@ $avoid$guidance
           nextTabs.add(tab);
         } else {
           nextTabs.add(
-            tab.copyWith(content: await CodingTextFile.read(file), dirty: false),
+            tab.copyWith(
+              content: await CodingTextFile.read(file),
+              dirty: false,
+            ),
           );
         }
       }

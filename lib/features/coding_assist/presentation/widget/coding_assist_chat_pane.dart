@@ -291,11 +291,19 @@ class _ChatPane extends StatelessWidget {
                     ),
             ),
             if (!historyOpen)
-              _ScreenDesignCardList(cards: state.screenDesignCards),
+              _ScreenDesignCardList(
+                cards: [
+                  for (final card in state.screenDesignCards)
+                    if (!card.omitCard) card,
+                ],
+              ),
             if (!historyOpen)
               _PatchCardListFold(
                 threadId: state.thread?.id,
-                patches: state.pendingPatches,
+                patches: [
+                  for (final patch in state.pendingPatches)
+                    if (!patch.omitCard) patch,
+                ],
                 onReplaceSelection: onReplaceSelectionWithProposal,
                 onInsertAtSuggestedLine: onInsertAtSuggestedLineWithProposal,
               ),

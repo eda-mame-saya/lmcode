@@ -35,6 +35,7 @@ final class CodingScreenDesignCard extends Equatable {
     this.status = CodingScreenDesignCardStatus.pending,
     this.errorMessage,
     this.needsListRebuild = false,
+    this.omitCard = false,
   });
 
   /// カード自身の ID。
@@ -69,6 +70,9 @@ final class CodingScreenDesignCard extends Equatable {
   /// 保存時に、壊れた表の作り直しの確認が要る。
   final bool needsListRebuild;
 
+  /// 自動保存が成功する案。確認カードは出さない。失敗して人に返すとき false。
+  final bool omitCard;
+
   String get relativePath => '$codingScreenDesignDir/$designFile';
 
   String get kindLabel => isNew ? '新規' : '更新';
@@ -82,6 +86,7 @@ final class CodingScreenDesignCard extends Equatable {
     bool? needsListRebuild,
     List<String>? changes,
     List<String>? warnings,
+    bool? omitCard,
   }) {
     return CodingScreenDesignCard(
       id: id,
@@ -98,6 +103,7 @@ final class CodingScreenDesignCard extends Equatable {
       status: status ?? this.status,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       needsListRebuild: needsListRebuild ?? this.needsListRebuild,
+      omitCard: omitCard ?? this.omitCard,
     );
   }
 
@@ -109,6 +115,7 @@ final class CodingScreenDesignCard extends Equatable {
     needsListRebuild,
     changes,
     warnings,
+    omitCard,
   ];
 }
 

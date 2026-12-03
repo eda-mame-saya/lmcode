@@ -181,17 +181,14 @@ class _Toolbar extends StatelessWidget {
           const SizedBox(width: 4),
           IconButton(
             tooltip: 'エンジン設定',
-            onPressed: state.isGenerating || state.isLlmBusy
-                ? null
-                : onOpenEngineSettings,
+            // モデル起動中でも S11 へ行けるようにする。起動失敗時にモデルを替えられないと詰む。
+            onPressed: state.isGenerating ? null : onOpenEngineSettings,
             icon: const Icon(Icons.tune),
             visualDensity: VisualDensity.compact,
           ),
           IconButton(
             tooltip: 'カスタムプロンプト',
-            onPressed: state.isGenerating || state.isLlmBusy
-                ? null
-                : onOpenCustomPrompts,
+            onPressed: state.isGenerating ? null : onOpenCustomPrompts,
             icon: const Icon(Icons.edit_note),
             visualDensity: VisualDensity.compact,
           ),

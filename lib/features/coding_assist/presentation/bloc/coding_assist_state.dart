@@ -208,28 +208,28 @@ final class CodingAssistState extends Equatable {
   List<CodingChatMessage> get messages => thread?.messages ?? const [];
 
   int get contextSize => switch (codingBackend) {
-        CodingLlmBackend.llamaCpp => localLlm.codingContextSize,
-        CodingLlmBackend.strata =>
-          (strataContextSize != null && strataContextSize! > 0)
-              ? strataContextSize!
-              : StrataPresets.defaultContextSize,
-      };
+    CodingLlmBackend.llamaCpp => localLlm.codingContextSize,
+    CodingLlmBackend.strata =>
+      (strataContextSize != null && strataContextSize! > 0)
+          ? strataContextSize!
+          : StrataPresets.defaultContextSize,
+  };
 
   /// 選択中バックエンドで Agent 送信可能か。
   /// Strata は Agent 選択時にサイドカーを起動するため、enabled ではなく接続先の有無で判定する。
   bool get isAgentLlmUsable => switch (codingBackend) {
-        CodingLlmBackend.llamaCpp => localLlm.isCodingUsable,
-        CodingLlmBackend.strata => strata.hasEndpoint,
-      };
+    CodingLlmBackend.llamaCpp => localLlm.isCodingUsable,
+    CodingLlmBackend.strata => strata.hasEndpoint,
+  };
 
   /// Agent 送信用の OpenAI 互換設定。
   LocalLlmConnectionSettings agentChatSettings({String? strataModelId}) {
     return switch (codingBackend) {
       CodingLlmBackend.llamaCpp => localLlm.forServer(),
       CodingLlmBackend.strata => strata.toChatClientSettings(
-          resolvedModelId: strataModelId,
-          contextSize: strataContextSize,
-        ),
+        resolvedModelId: strataModelId,
+        contextSize: strataContextSize,
+      ),
     };
   }
 
@@ -238,10 +238,10 @@ final class CodingAssistState extends Equatable {
     return switch (codingBackend) {
       CodingLlmBackend.llamaCpp => localLlm.resolvedCodingModelLabel,
       CodingLlmBackend.strata => () {
-          final id = (strataModelId ?? strata.modelId).trim();
-          if (id.isNotEmpty) return 'Strata: $id';
-          return 'Strata（${strata.baseUrl}）';
-        }(),
+        final id = (strataModelId ?? strata.modelId).trim();
+        if (id.isNotEmpty) return 'Strata: $id';
+        return 'Strata（${strata.baseUrl}）';
+      }(),
     };
   }
 
@@ -569,7 +569,7 @@ final class CodingAssistState extends Equatable {
           '${p.stagedAfterContent?.length ?? 0}:'
           '${p.stagedBeforeContent?.hashCode ?? 0}:'
           '${p.stagedAfterContent?.hashCode ?? 0}:'
-          '${p.stagedKeptHunks}',
+          '${p.stagedKeptHunks}:${p.omitCard}',
     ),
     screenDesignCards,
     screenDesignQuestion,
