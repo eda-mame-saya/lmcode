@@ -505,6 +505,8 @@ class _EditorPaneState extends State<_EditorPane> {
             ),
             CodingTerminalPanel(
               workingDirectory: terminalCwd,
+              flutterWorkspace:
+                  state.index?.kind == CodingWorkspaceKind.flutter,
               collapsed: _terminalCollapsed,
               height: terminalH,
               onToggleCollapsed: () =>

@@ -8,7 +8,24 @@ import 'package:flutter_pty/flutter_pty.dart';
 import 'package:xterm/xterm.dart';
 
 import '../../../../theme.dart';
+import '../../domain/coding_flutter_launch.dart';
 import '../../domain/coding_terminal_shell.dart';
+
+sealed class _FlutterMenuPick {
+  const _FlutterMenuPick();
+}
+
+final class _FlutterMenuSelect extends _FlutterMenuPick {
+  const _FlutterMenuSelect(this.name);
+  final String name;
+}
+
+enum _FlutterRunKind { run, hotReload, clean }
+
+final class _FlutterMenuCommand extends _FlutterMenuPick {
+  const _FlutterMenuCommand(this.kind);
+  final _FlutterRunKind kind;
+}
 
 /// エディタ下部の折りたたみ式ターミナル（PTY + xterm）。
 ///
@@ -22,6 +39,7 @@ class CodingTerminalPanel extends StatefulWidget {
     required this.height,
     required this.onToggleCollapsed,
     required this.onHeightDrag,
+    this.flutterWorkspace = false,
   });
 
   final String workingDirectory;
@@ -29,6 +47,9 @@ class CodingTerminalPanel extends StatefulWidget {
   final double height;
   final VoidCallback onToggleCollapsed;
   final ValueChanged<double> onHeightDrag;
+
+  /// Flutter WS のときだけヘッダに Run 類の ⋯ を出す。
+  final bool flutterWorkspace;
 
   static const headerHeight = 32.0;
   static const resizeHandleHeight = 6.0;
@@ -52,6 +73,10 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
   Pty? _pty;
   String? _startError;
   bool _exited = false;
+  final GlobalKey _flutterMenuKey = GlobalKey();
+  CodingFlutterLaunchCatalog _launchCatalog =
+      CodingFlutterLaunchCatalog.fallback;
+  String? _selectedLaunchName;
 
   /// 自前ドラッグ選択の開始位置（グローバル座標）。
   /// xterm 内蔵 Pan がジェスチャ競合で効かない場合のフォールバック。
@@ -99,6 +124,9 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
     _terminal.onOutput = _onTerminalOutput;
     _terminal.onResize = _onTerminalResize;
     _startShell();
+    if (widget.flutterWorkspace) {
+      _loadLaunchConfigs();
+    }
   }
 
   @override
@@ -106,6 +134,11 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.workingDirectory != widget.workingDirectory) {
       _restartShell();
+    }
+    if (widget.flutterWorkspace &&
+        (oldWidget.workingDirectory != widget.workingDirectory ||
+            !oldWidget.flutterWorkspace)) {
+      _loadLaunchConfigs();
     }
     if (oldWidget.collapsed && !widget.collapsed) {
       // 展開直後に IME 用 TextInput を開き直す。
@@ -216,7 +249,12 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
     pty.write(Uint8List.fromList(utf8.encode(data)));
   }
 
-  void _onTerminalResize(int width, int height, int pixelWidth, int pixelHeight) {
+  void _onTerminalResize(
+    int width,
+    int height,
+    int pixelWidth,
+    int pixelHeight,
+  ) {
     final pty = _pty;
     if (pty == null) return;
     if (width <= 0 || height <= 0) return;
@@ -312,10 +350,7 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
     _ensureInputConnection();
   }
 
-  Future<void> _onSecondaryTap(
-    TapDownDetails details,
-    CellOffset _,
-  ) async {
+  Future<void> _onSecondaryTap(TapDownDetails details, CellOffset _) async {
     final selection = _selectedText();
     if (selection != null) {
       final copied = await _copySelection();
@@ -344,7 +379,8 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
 
     // コピー: macOS ⌘C／他 Ctrl+Shift+C。
     // 選択中の Ctrl+C もコピー（無選択なら後続でシェル割り込みへ）。
-    final copyChord = key == LogicalKeyboardKey.keyC &&
+    final copyChord =
+        key == LogicalKeyboardKey.keyC &&
         !isAlt &&
         ((isMeta && !isControl && !isShift) ||
             (isControl && isShift && !isMeta) ||
@@ -355,7 +391,8 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
     }
 
     // ペースト: macOS ⌘V／他 Ctrl+V・Ctrl+Shift+V。
-    final pasteChord = key == LogicalKeyboardKey.keyV &&
+    final pasteChord =
+        key == LogicalKeyboardKey.keyV &&
         !isAlt &&
         ((isMeta && !isControl && !isShift) || (isControl && !isMeta));
     if (pasteChord) {
@@ -364,6 +401,145 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
     }
 
     return KeyEventResult.ignored;
+  }
+
+  Future<void> _loadLaunchConfigs() async {
+    final catalog = await CodingFlutterLaunchCatalog.loadFromWorkspace(
+      widget.workingDirectory,
+    );
+    if (!mounted) return;
+    setState(() => _launchCatalog = catalog);
+  }
+
+  CodingFlutterLaunchConfig _selectedConfig() {
+    final name = _selectedLaunchName;
+    if (name != null) {
+      for (final config in _launchCatalog.configs) {
+        if (config.name == name) return config;
+      }
+    }
+    return _launchCatalog.configs.first;
+  }
+
+  bool get _shellReady => _pty != null && !_exited && _startError == null;
+
+  void _ensureExpanded() {
+    if (widget.collapsed) widget.onToggleCollapsed();
+  }
+
+  void _sendToPty(String data) {
+    final pty = _pty;
+    if (pty == null || _exited) return;
+    pty.write(Uint8List.fromList(utf8.encode(data)));
+  }
+
+  void _sendTerminalCommand(String data) {
+    _sendToPty(data);
+    _ensureExpanded();
+    _focusNode.requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _ensureInputConnection();
+    });
+  }
+
+  Future<void> _openFlutterRunMenu() async {
+    await _loadLaunchConfigs();
+    if (!mounted) return;
+    final button =
+        _flutterMenuKey.currentContext?.findRenderObject() as RenderBox?;
+    final overlay =
+        Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
+    if (button == null || overlay == null) return;
+    final selected = _selectedConfig();
+    final showConfigs =
+        _launchCatalog.configs.length > 1 ||
+        _launchCatalog.configs.first.name !=
+            CodingFlutterLaunchConfig.fallback.name;
+    final items = <PopupMenuEntry<_FlutterMenuPick>>[
+      if (_launchCatalog.parseError)
+        const PopupMenuItem<_FlutterMenuPick>(
+          enabled: false,
+          child: Text('launch.json を解析できませんでした'),
+        ),
+      PopupMenuItem(
+        value: const _FlutterMenuCommand(_FlutterRunKind.run),
+        enabled: _shellReady,
+        child: _flutterMenuRow(Icons.play_arrow, 'Run · ${selected.name}'),
+      ),
+      PopupMenuItem(
+        value: const _FlutterMenuCommand(_FlutterRunKind.hotReload),
+        enabled: _shellReady && selected.supportsHotReload,
+        child: _flutterMenuRow(Icons.bolt, 'Hot reload'),
+      ),
+      PopupMenuItem(
+        value: const _FlutterMenuCommand(_FlutterRunKind.clean),
+        enabled: _shellReady,
+        child: _flutterMenuRow(Icons.cleaning_services, 'flutter clean'),
+      ),
+      if (showConfigs) ...[
+        const PopupMenuDivider(),
+        for (final config in _launchCatalog.configs)
+          CheckedPopupMenuItem<_FlutterMenuPick>(
+            value: _FlutterMenuSelect(config.name),
+            checked: config.name == selected.name,
+            child: SizedBox(
+              width: 280,
+              child: Text(
+                config.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+      ],
+    ];
+    final pick = await showMenu<_FlutterMenuPick>(
+      context: context,
+      position: RelativeRect.fromRect(
+        Rect.fromPoints(
+          button.localToGlobal(Offset.zero, ancestor: overlay),
+          button.localToGlobal(
+            button.size.bottomRight(Offset.zero),
+            ancestor: overlay,
+          ),
+        ),
+        Offset.zero & overlay.size,
+      ),
+      constraints: const BoxConstraints(minWidth: 220, maxWidth: 360),
+      items: items,
+    );
+    if (!mounted || pick == null) return;
+    switch (pick) {
+      case _FlutterMenuSelect(:final name):
+        setState(() => _selectedLaunchName = name);
+      case _FlutterMenuCommand(:final kind):
+        switch (kind) {
+          case _FlutterRunKind.run:
+            _sendTerminalCommand(
+              '${_selectedConfig().toFlutterRunCommand()}\n',
+            );
+          case _FlutterRunKind.hotReload:
+            _sendTerminalCommand('r');
+          case _FlutterRunKind.clean:
+            _sendTerminalCommand('flutter clean\n');
+        }
+    }
+  }
+
+  Widget _flutterMenuRow(IconData icon, String label) {
+    return SizedBox(
+      width: 300,
+      child: Row(
+        children: [
+          Icon(icon, size: 18),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -391,10 +567,7 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
                   child: SizedBox(
                     height: CodingTerminalPanel.resizeHandleHeight,
                     child: Center(
-                      child: Container(
-                        height: 1,
-                        color: scheme.outlineVariant,
-                      ),
+                      child: Container(height: 1, color: scheme.outlineVariant),
                     ),
                   ),
                 ),
@@ -405,9 +578,7 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
                 children: [
                   Expanded(
                     child: Tooltip(
-                      message: widget.collapsed
-                          ? 'ターミナルを展開'
-                          : 'ターミナルを折りたたむ',
+                      message: widget.collapsed ? 'ターミナルを展開' : 'ターミナルを折りたたむ',
                       child: InkWell(
                         onTap: widget.onToggleCollapsed,
                         child: Row(
@@ -447,6 +618,19 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
                       ),
                     ),
                   ),
+                  if (widget.flutterWorkspace)
+                    IconButton(
+                      key: _flutterMenuKey,
+                      tooltip: 'Flutter の実行',
+                      onPressed: _openFlutterRunMenu,
+                      icon: const Icon(Icons.more_horiz, size: 16),
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                    ),
                   // TerminalView 全体を setState しないよう、コピーボタンだけ購読する。
                   ListenableBuilder(
                     listenable: _terminalController,
