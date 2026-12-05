@@ -18,6 +18,10 @@ import '../../../generative_ai/data/strata_server_launcher.dart';
 import '../../../generative_ai/domain/ai_generation_progress.dart';
 import '../../data/coding_community_search_fetcher.dart';
 import '../../data/coding_flutter_verify_runner.dart';
+import '../../data/coding_xcode_membership_io.dart';
+import '../../data/coding_xcode_selection_store.dart';
+import '../../data/sourcekit_toolchain.dart';
+import '../../data/swift_build_server.dart';
 import '../../data/coding_library_docs_fetcher.dart';
 import '../../data/coding_local_rag_store.dart';
 import '../../data/coding_registry_api_checker.dart';
@@ -56,6 +60,7 @@ import '../../domain/coding_verify_next_steps.dart';
 import '../../domain/coding_path_resolver.dart';
 import '../../domain/coding_prompt_action.dart';
 import '../../domain/coding_pubspec_package_change.dart';
+import '../../domain/coding_swift_launch.dart';
 import '../../domain/coding_symbol_index.dart';
 import '../../domain/coding_task_evaluation.dart';
 import '../../domain/coding_file_tree.dart';
@@ -5899,6 +5904,17 @@ $avoid$guidance
       case CodingFlutterVerifyAction.runAnalyze:
         break;
     }
+    await _runVerifyCommands(emit, root);
+  }
+
+  Future<void> _runVerifyCommands(
+    Emitter<CodingAssistState> emit,
+    String root,
+  ) async {
+    if (state.index?.kind == CodingWorkspaceKind.swiftXcode) {
+      await _runSwiftBuildVerify(emit, root);
+      return;
+    }
     await _runFlutterVerifyCommands(emit, root);
   }
 
@@ -5912,9 +5928,11 @@ $avoid$guidance
     final pendingAdd = state.pendingPatches.any(
       (p) => p.isAddFile && p.status == CodingPatchStatus.pending,
     );
+    final kind = state.index?.kind ?? CodingWorkspaceKind.generic;
+    final swift = kind == CodingWorkspaceKind.swiftXcode;
     return CodingFlutterVerifyInput(
       phase: phase,
-      kind: state.index?.kind ?? CodingWorkspaceKind.generic,
+      kind: kind,
       autoApplyEnabled: state.localLlm.codingAutoApplyPatches,
       updatesAppliedThisCycle: _updatesAppliedThisCycle,
       updatesAppliedThisSet: _updatesAppliedThisSet,
@@ -5925,11 +5943,220 @@ $avoid$guidance
       timedOut: timedOut,
       launchFailed: launchFailed,
       verifyRequested: _flutterVerifyRequested,
-      packageInstallNeeded:
-          _packageInstallNeeded ||
-          codingLogNeedsPackageInstall(commandLog ?? ''),
+      packageInstallNeeded: swift
+          ? false
+          : (_packageInstallNeeded ||
+                codingLogNeedsPackageInstall(commandLog ?? '')),
       documentOnly: _documentOnlyTurn,
+      buildOnly: swift,
     );
+  }
+
+  /// Xcode / Swift の前段ビルド。テストは走らせない。
+  Future<void> _runSwiftBuildVerify(
+    Emitter<CodingAssistState> emit,
+    String root,
+  ) async {
+    if (!Platform.isMacOS) {
+      await _finishFlutterVerify(
+        emit,
+        decision: const CodingFlutterVerifyDecision(
+          CodingFlutterVerifyAction.stopKeepAuto,
+          CodingFlutterVerifyStopReason.launchFailed,
+        ),
+        result: const CodingFlutterVerifyResult(
+          commandLabel: 'xcodebuild build',
+          launchFailed: true,
+          launchError: 'Xcode のビルドは macOS だけで実行します',
+        ),
+      );
+      return;
+    }
+    final toolchain = await SourceKitToolchain.resolve();
+    if (toolchain == null) {
+      await _finishFlutterVerify(
+        emit,
+        decision: const CodingFlutterVerifyDecision(
+          CodingFlutterVerifyAction.stopKeepAuto,
+          CodingFlutterVerifyStopReason.launchFailed,
+        ),
+        result: const CodingFlutterVerifyResult(
+          commandLabel: 'xcodebuild build',
+          launchFailed: true,
+          launchError: 'xcode-select で Xcode を選んでください',
+        ),
+      );
+      return;
+    }
+    final plan = inspectSwiftWorkspaceRoot(root);
+    if (!plan.usesXcode && plan.kind != CodingSwiftRootKind.swiftPackage) {
+      await _finishFlutterVerify(
+        emit,
+        decision: const CodingFlutterVerifyDecision(
+          CodingFlutterVerifyAction.stopKeepAuto,
+          CodingFlutterVerifyStopReason.launchFailed,
+        ),
+        result: CodingFlutterVerifyResult(
+          commandLabel: 'xcodebuild build',
+          launchFailed: true,
+          launchError: plan.message ??
+              'ルートに .xcodeproj / .xcworkspace / Package.swift がありません',
+        ),
+      );
+      return;
+    }
+
+    final timeout = Duration(minutes: state.harness.analyzeTimeoutMinutes);
+    final logMax = state.harness.verifyLogMaxChars;
+    String prepare(String raw) =>
+        codingXcodeBuildLog(raw, workspaceRoot: root);
+
+    if (plan.kind == CodingSwiftRootKind.swiftPackage) {
+      if (!emit.isDone) {
+        emit(
+          state.copyWith(
+            isGenerating: true,
+            agentStatusMessage: '検証中: swift build',
+            agentProgress: _progress(CodingAgentPhase.analyze),
+          ),
+        );
+      }
+      final result = await _flutterVerify.command(
+        executable: 'swift',
+        args: codingSwiftPackageBuildArgs,
+        workingDirectory: root,
+        commandLabel: 'swift build',
+        isCancelled: () => _cancelRequested,
+        environment: toolchain.environment,
+        prepareLog: prepare,
+        timeout: timeout,
+        logMaxChars: logMax,
+      );
+      if (await _abortVerifyIfCancelled(emit, result)) return;
+      final decision = CodingFlutterVerifyPolicy.decide(
+        _verifyInput(
+          phase: CodingFlutterVerifyPhase.afterAnalyze,
+          exitCode: result.exitCode,
+          timedOut: result.timedOut,
+          launchFailed: result.launchFailed,
+          commandLog: result.log,
+        ),
+      );
+      await _handleFlutterCommandDecision(
+        emit,
+        decision: decision,
+        result: result,
+        flutterBin: 'swift',
+        root: root,
+      );
+      return;
+    }
+
+    final store = CodingXcodeSelectionStore();
+    final names = await loadXcodeSchemeNames(
+      toolchain: toolchain,
+      workspaceRoot: root,
+      plan: plan,
+    );
+    final scheme = codingSwiftPickScheme(
+      schemes: names ?? const [],
+      preferred: await store.readScheme(root),
+      containerName: plan.containerName,
+    );
+    if (scheme == null) {
+      await _finishFlutterVerify(
+        emit,
+        decision: const CodingFlutterVerifyDecision(
+          CodingFlutterVerifyAction.stopKeepAuto,
+          CodingFlutterVerifyStopReason.launchFailed,
+        ),
+        result: const CodingFlutterVerifyResult(
+          commandLabel: 'xcodebuild build',
+          launchFailed: true,
+          launchError: 'スキームがありません',
+        ),
+      );
+      return;
+    }
+    await store.writeScheme(root, scheme);
+    final hint = await _xcodePlatformHint(root, plan, scheme);
+    final destinations = codingSwiftDestinationCandidates(hint);
+    final workspace = plan.kind == CodingSwiftRootKind.xcodeWorkspace;
+    if (!emit.isDone) {
+      emit(
+        state.copyWith(
+          isGenerating: true,
+          agentStatusMessage: '検証中: xcodebuild build（$scheme）',
+          agentProgress: _progress(CodingAgentPhase.analyze),
+        ),
+      );
+    }
+    CodingFlutterVerifyResult? result;
+    for (final destination in destinations) {
+      result = await _flutterVerify.command(
+        executable: toolchain.xcodebuild,
+        args: codingXcodeBuildArgs(
+          workspace: workspace,
+          containerName: plan.containerName!,
+          scheme: scheme,
+          destination: destination,
+        ),
+        workingDirectory: root,
+        commandLabel: 'xcodebuild build',
+        isCancelled: () => _cancelRequested,
+        environment: toolchain.environment,
+        prepareLog: prepare,
+        timeout: timeout,
+        logMaxChars: logMax,
+      );
+      if (result.cancelled || result.launchFailed || result.timedOut) break;
+      if (result.exitCode == 0) break;
+      if (!codingXcodeBuildDestinationRejected(result.log)) break;
+    }
+    final built = result!;
+    if (await _abortVerifyIfCancelled(emit, built)) return;
+    final decision = CodingFlutterVerifyPolicy.decide(
+      _verifyInput(
+        phase: CodingFlutterVerifyPhase.afterAnalyze,
+        exitCode: built.exitCode,
+        timedOut: built.timedOut,
+        launchFailed: built.launchFailed,
+        commandLog: built.log,
+      ),
+    );
+    await _handleFlutterCommandDecision(
+      emit,
+      decision: decision,
+      result: built,
+      flutterBin: toolchain.xcodebuild,
+      root: root,
+    );
+  }
+
+  Future<String?> _xcodePlatformHint(
+    String root,
+    CodingSwiftRootPlan plan,
+    String scheme,
+  ) async {
+    final name = plan.containerName;
+    if (name == null) return null;
+    try {
+      if (plan.kind == CodingSwiftRootKind.xcodeProject) {
+        return await File(
+          p.join(root, name, 'project.pbxproj'),
+        ).readAsString();
+      }
+      final xml = await File(
+        p.join(root, name, 'contents.xcworkspacedata'),
+      ).readAsString();
+      final projectRel = codingXcworkspaceProjectRef(xml: xml, scheme: scheme);
+      if (projectRel == null) return null;
+      return await File(
+        p.join(root, projectRel, 'project.pbxproj'),
+      ).readAsString();
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> _runFlutterVerifyCommands(
@@ -6597,7 +6824,10 @@ $avoid$guidance
         CodingFlutterVerifyStopReason.pendingAdd => '作成承認が必要です',
         CodingFlutterVerifyStopReason.notFlutter => 'Flutter 以外では検証しません',
         CodingFlutterVerifyStopReason.verifyOnlyFailed => '検証失敗',
-        CodingFlutterVerifyStopReason.launchFailed => 'flutter を起動できませんでした',
+        CodingFlutterVerifyStopReason.launchFailed =>
+          state.index?.kind == CodingWorkspaceKind.swiftXcode
+              ? 'ビルドを起動できませんでした'
+              : 'flutter を起動できませんでした',
         CodingFlutterVerifyStopReason.timedOut => '検証がタイムアウトしました',
         CodingFlutterVerifyStopReason.packageInstall => 'パッケージ追加は人手で行ってください',
         CodingFlutterVerifyStopReason.setsExhausted =>
@@ -6629,10 +6859,15 @@ $avoid$guidance
     CodingFlutterVerifyResult? result,
   ) {
     if (decision.action == CodingFlutterVerifyAction.success) {
+      if (state.index?.kind == CodingWorkspaceKind.swiftXcode) {
+        final command = result?.commandLabel ?? 'ビルド';
+        return '$command は成功しました。';
+      }
       return 'flutter analyze と flutter test は成功しました。';
     }
     final autoOn = state.localLlm.codingAutoApplyPatches;
     final command = result?.commandLabel ?? '検証';
+    final swift = state.index?.kind == CodingWorkspaceKind.swiftXcode;
     final detail = switch (decision.reason) {
       CodingFlutterVerifyStopReason.setsExhausted =>
         '自動検証の修正を${state.harness.maxVerifySets}セット行いましたが、$command はまだ失敗しています。ここで止めました。自動実行は ON のままです。',
@@ -6646,8 +6881,8 @@ $avoid$guidance
             : '$command が時間内に終わらなかったため、ここで止めました。自動実行が OFF のため自動修正はしません。',
       CodingFlutterVerifyStopReason.launchFailed =>
         autoOn
-            ? 'flutter を起動できませんでした（${result?.launchError ?? '実行ファイルが見つからないか起動に失敗'}）。ここで止めました。自動実行は ON のままです。'
-            : 'flutter を起動できませんでした（${result?.launchError ?? '実行ファイルが見つからないか起動に失敗'}）。自動実行が OFF のため自動修正はしません。',
+            ? '${swift ? 'ビルド' : 'flutter'} を起動できませんでした（${result?.launchError ?? '実行ファイルが見つからないか起動に失敗'}）。ここで止めました。自動実行は ON のままです。'
+            : '${swift ? 'ビルド' : 'flutter'} を起動できませんでした（${result?.launchError ?? '実行ファイルが見つからないか起動に失敗'}）。自動実行が OFF のため自動修正はしません。',
       CodingFlutterVerifyStopReason.verifyOnlyFailed =>
         '$command は失敗しました。自動実行が OFF のため、修正の自動適用はしません。',
       CodingFlutterVerifyStopReason.notFlutter =>
@@ -6789,6 +7024,17 @@ $avoid$guidance
       await file.parent.create(recursive: true);
       await file.writeAsString(content);
       _rememberWrittenPath(rel);
+      var membershipNote = '';
+      if (rel.toLowerCase().endsWith('.swift') &&
+          state.index?.kind == CodingWorkspaceKind.swiftXcode) {
+        final note = await codingEnsureSwiftTargetMembership(
+          workspaceRoot: root,
+          relativePath: rel,
+        );
+        if (note != null && note.trim().isNotEmpty) {
+          membershipNote = note.trim();
+        }
+      }
 
       final scanned = await _scanWorkspace(root);
       final index = _ensureIndexedFile(scanned, rel);
@@ -6831,7 +7077,9 @@ $avoid$guidance
           pendingPatches: pending,
           thread: thread,
           bumpEditorBufferEpoch: true,
-          agentStatusMessage: auto ? '自動作成: $rel' : '作成: $rel',
+          agentStatusMessage: membershipNote.isEmpty
+              ? (auto ? '自動作成: $rel' : '作成: $rel')
+              : '${auto ? '自動作成' : '作成'}: $rel / $membershipNote',
           clearError: true,
         ),
       );

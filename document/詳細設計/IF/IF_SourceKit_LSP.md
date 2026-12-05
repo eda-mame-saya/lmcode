@@ -40,7 +40,7 @@
 | 論理名 | 責務 |
 |--------|------|
 | toolchain 解決 | `xcode-select -p` ＋ `Toolchains/XcodeDefault.xctoolchain/usr/bin/sourcekit-lsp` と、同じ Developer の `xcodebuild` |
-| 索引設定 | `xcodebuild -project <proj> -scheme <scheme> -destination 'platform=macOS,arch=arm64' -showBuildSettingsForIndex` |
+| 索引設定 | `xcodebuild -project` または `-workspace`、選んだ `-scheme`、destination は pbxproj の SDK（iOS なら `generic/platform=iOS Simulator`、macOS なら `platform=macOS,arch=arm64`。失敗したら次の候補） |
 | BSP | 索引設定の `swiftASTCommandArguments` を `compilerArguments` として返す |
 | LSP クライアント | initialize／document sync／completion／definition。未保存タブを正にする |
 | エディタ橋渡し | Dart 補完と同じキャッシュ＋デバウンス（S16 §2.2.7） |
@@ -51,8 +51,9 @@
 
 | 条件 | 挙動 |
 |------|------|
-| WS 直下の `.xcodeproj` が1つ、`xcodebuild -list` のスキームが1つ | BSP ＋ `sourcekit-lsp` を起動 |
-| スキームが 0 または複数 | Swift 補完オフ＋ステータス。選択 UI は本段では作らない |
+| WS 直下の `.xcworkspace` が1つ、または `.xcodeproj` が1つ。スキームが1つ以上 | スキームを選んで BSP ＋ `sourcekit-lsp` を起動。`.xcworkspace` を優先。最後に使ったスキームを `LMCode/coding_assist/xcode_selection.json` に覚える。無ければコンテナ名、それも無ければテスト以外の先頭 |
+| スキームが複数 | オフにしない。ステータスバーのスキーム名から切り替え |
+| スキームが 0 | Swift 補完オフ＋ステータス |
 | ルートに `Package.swift` があり `.xcodeproj` が無い | BSP なしで `sourcekit-lsp` のみ（SwiftPM はサーバが索引する。確認済） |
 | Flutter ルートの `ios/*.xcodeproj` だけ | **起動しない**（本段の対象外） |
 | `sourcekit-lsp` が Command Line Tools しか無い等で未検出 | Swift 補完オフ＋案内 |

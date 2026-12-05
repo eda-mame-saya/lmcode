@@ -79,6 +79,31 @@ class CodingFlutterVerifyRunner {
     );
   }
 
+  /// 任意コマンド。Xcode の `xcodebuild build` と `swift build` から使う。
+  Future<CodingFlutterVerifyResult> command({
+    required String executable,
+    required List<String> args,
+    required String workingDirectory,
+    required String commandLabel,
+    required bool Function() isCancelled,
+    Map<String, String>? environment,
+    String Function(String raw)? prepareLog,
+    Duration? timeout,
+    int? logMaxChars,
+  }) {
+    return _run(
+      executable: executable,
+      args: args,
+      workingDirectory: workingDirectory,
+      timeout: timeout ?? analyzeTimeout,
+      commandLabel: commandLabel,
+      isCancelled: isCancelled,
+      logMaxChars: logMaxChars,
+      environment: environment,
+      prepareLog: prepareLog,
+    );
+  }
+
   Future<CodingFlutterVerifyResult> _run({
     required String executable,
     required List<String> args,
@@ -87,6 +112,8 @@ class CodingFlutterVerifyRunner {
     required String commandLabel,
     required bool Function() isCancelled,
     int? logMaxChars,
+    Map<String, String>? environment,
+    String Function(String raw)? prepareLog,
   }) async {
     final Process process;
     try {
@@ -94,6 +121,7 @@ class CodingFlutterVerifyRunner {
         executable,
         args,
         workingDirectory: workingDirectory,
+        environment: environment,
       );
     } catch (e) {
       return CodingFlutterVerifyResult(
@@ -164,7 +192,7 @@ class CodingFlutterVerifyRunner {
       timedOut: timedOut && !cancelled,
       cancelled: cancelled,
       log: clipVerifyLog(
-        buffer.toString(),
+        prepareLog?.call(buffer.toString()) ?? buffer.toString(),
         maxChars: logMaxChars ?? codingFlutterVerifyLogMaxChars,
       ),
     );

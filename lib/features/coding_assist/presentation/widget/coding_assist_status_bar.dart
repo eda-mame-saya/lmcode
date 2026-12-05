@@ -7,6 +7,9 @@ class _StatusBar extends StatelessWidget {
     this.swiftLspStatus,
     this.dartServerRunning = false,
     this.swiftServerRunning = false,
+    this.swiftSchemes = const [],
+    this.swiftScheme,
+    this.onSelectSwiftScheme,
   });
 
   final CodingAssistState state;
@@ -14,6 +17,9 @@ class _StatusBar extends StatelessWidget {
   final String? swiftLspStatus;
   final bool dartServerRunning;
   final bool swiftServerRunning;
+  final List<String> swiftSchemes;
+  final String? swiftScheme;
+  final ValueChanged<String>? onSelectSwiftScheme;
 
   @override
   Widget build(BuildContext context) {
@@ -44,7 +50,11 @@ class _StatusBar extends StatelessWidget {
                       progress: state.agentProgress!,
                       verifyExpected:
                           state.localLlm.codingAutoApplyPatches &&
-                          state.index?.kind == CodingWorkspaceKind.flutter,
+                          (state.index?.kind == CodingWorkspaceKind.flutter ||
+                              state.index?.kind ==
+                                  CodingWorkspaceKind.swiftXcode),
+                      buildOnly:
+                          state.index?.kind == CodingWorkspaceKind.swiftXcode,
                     ),
                     const SizedBox(width: 10),
                   ],
@@ -84,6 +94,9 @@ class _StatusBar extends StatelessWidget {
               name: 'sourcekit-lsp',
               running: swiftServerRunning,
               detail: swiftLspStatus,
+              schemes: swiftSchemes,
+              selectedScheme: swiftScheme,
+              onSelectScheme: onSelectSwiftScheme,
             ),
           ],
         ),
@@ -98,15 +111,20 @@ class _AgentPhaseStepper extends StatelessWidget {
   const _AgentPhaseStepper({
     required this.progress,
     required this.verifyExpected,
+    this.buildOnly = false,
   });
 
   final CodingAgentProgress progress;
   final bool verifyExpected;
+  final bool buildOnly;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final stages = progress.stages(verifyExpected: verifyExpected);
+    final stages = progress.stages(
+      verifyExpected: verifyExpected,
+      buildOnly: buildOnly,
+    );
     final currentIndex = stages.indexOf(progress.phase);
     final children = <Widget>[];
     if (progress.inFix) {
@@ -147,7 +165,9 @@ class _AgentPhaseStepper extends StatelessWidget {
       final isDone = n < currentIndex;
       children.add(
         Text(
-          stages[n].label,
+          buildOnly && stages[n] == CodingAgentPhase.analyze
+              ? 'build'
+              : stages[n].label,
           style: TextStyle(
             fontSize: 12,
             fontWeight: isCurrent ? FontWeight.w700 : FontWeight.w400,
@@ -185,11 +205,17 @@ class _ServerRunLabel extends StatelessWidget {
     required this.name,
     required this.running,
     this.detail,
+    this.schemes = const [],
+    this.selectedScheme,
+    this.onSelectScheme,
   });
 
   final String name;
   final bool running;
   final String? detail;
+  final List<String> schemes;
+  final String? selectedScheme;
+  final ValueChanged<String>? onSelectScheme;
 
   @override
   Widget build(BuildContext context) {
@@ -221,6 +247,28 @@ class _ServerRunLabel extends StatelessWidget {
             '$name $label',
             style: TextStyle(fontSize: 12, color: scheme.onSurface),
           ),
+          if (schemes.length > 1 && onSelectScheme != null) ...[
+            const SizedBox(width: 4),
+            PopupMenuButton<String>(
+              tooltip: 'スキームを選ぶ',
+              initialValue: selectedScheme,
+              onSelected: onSelectScheme,
+              itemBuilder: (context) => [
+                for (final schemeName in schemes)
+                  PopupMenuItem<String>(
+                    value: schemeName,
+                    child: Text(schemeName),
+                  ),
+              ],
+              child: Text(
+                selectedScheme ?? 'スキーム',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: scheme.primary,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

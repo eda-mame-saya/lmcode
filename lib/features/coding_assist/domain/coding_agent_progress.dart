@@ -34,17 +34,28 @@ class CodingAgentProgress extends Equatable {
 
   /// 表示する段階の並び。
   ///
-  /// [verifyExpected] は自動検証に進む見込み（自動実行 ON の Flutter）。
+  /// [verifyExpected] は自動検証に進む見込み（自動実行 ON の Flutter または Swift）。
   /// 見込みが無いときは、いまの段階だけ見せる。
-  List<CodingAgentPhase> stages({required bool verifyExpected}) {
+  /// [buildOnly] のときは test 段階を出さない（Xcode の前段ビルド）。
+  List<CodingAgentPhase> stages({
+    required bool verifyExpected,
+    bool buildOnly = false,
+  }) {
+    List<CodingAgentPhase> base;
     if (phase == CodingAgentPhase.report) {
-      return [...CodingAgentPhase.verifyStages, CodingAgentPhase.report];
-    }
-    if (verifyExpected || phase == CodingAgentPhase.analyze ||
+      base = [...CodingAgentPhase.verifyStages, CodingAgentPhase.report];
+    } else if (verifyExpected ||
+        phase == CodingAgentPhase.analyze ||
         phase == CodingAgentPhase.test) {
-      return CodingAgentPhase.verifyStages;
+      base = CodingAgentPhase.verifyStages;
+    } else {
+      base = [phase];
     }
-    return [phase];
+    if (!buildOnly) return base;
+    return [
+      for (final stage in base)
+        if (stage != CodingAgentPhase.test) stage,
+    ];
   }
 
   @override

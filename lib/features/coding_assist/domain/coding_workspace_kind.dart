@@ -458,7 +458,7 @@ ${CodingPromptPriority.selfCheck(CodingPatchPrompt.checkItems(), when: 'Patch �
         CodingWorkspaceKind.swiftXcode => _promptBody(
             roleLine:
                 'あなたは Xcode（Swift / SwiftUI / UIKit）開発向けのローカル・コーディングアシスタントです。'
-                'xcodebuild・シミュレータは対象外です。',
+                '書き込み後のビルドはアプリが実行します。シミュレータの操作はしません。',
             listDirExample: 'Sources',
             readFileExample: 'Sources/App/ContentView.swift',
             grepPathExample: 'Sources',
@@ -468,6 +468,8 @@ ${CodingPromptPriority.selfCheck(CodingPatchPrompt.checkItems(), when: 'Patch �
                 '- 優先候補: Package.swift、Sources/**、App/**、プロジェクト名と同じフォルダ/**/*.swift\n'
                 '- 新規ファイルはディレクトリ付き（例: App/ContentView.swift や プロジェクト名/ContentView.swift）。ファイル名だけは不可\n'
                 '- ワークスペースのフォルダ名と同じ先頭ディレクトリは残す。落とすとファイル名だけになる\n'
+                '- Package.swift だけなら新規 Swift は Sources/ 配下（swift build が拾う）\n'
+                '- Xcode プロジェクトの新規 .swift は既存のソースフォルダに置く。アプリがターゲットへ足す。.pbxproj は編集しない\n'
                 '- lib/ や test/ や pubspec.yaml は Flutter 用。Swift では使わない',
           ),
         CodingWorkspaceKind.react => _promptBody(

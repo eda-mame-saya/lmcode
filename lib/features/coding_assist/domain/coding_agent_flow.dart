@@ -213,6 +213,7 @@ abstract final class CodingAgentFlow {
       return _buildWireframe(i, draft);
     }
     final isFlutter = i.kind == CodingWorkspaceKind.flutter;
+    final isSwift = i.kind == CodingWorkspaceKind.swiftXcode;
     final kindLabel = CodingWorkspaceKindDetect.displayLabel(i.kind);
 
     final verifyRequested = a.contains(CodingPromptAction.runFlutterVerify);
@@ -243,11 +244,12 @@ abstract final class CodingAgentFlow {
     var verifyIfWritten = false;
     String? verifySkipReason;
     String? verifyStopNote;
+    final verifyWords = isSwift ? 'ビルド' : 'analyze／test';
     if (skipVerify && !verifyRequested) {
       verifySkipReason = reproduceOnly
-          ? '再現テストを残すため、analyze／test は走りません（確認は「テストを実行」）'
-          : '文書だけの指示のため、analyze／test は走りません';
-    } else if (!isFlutter) {
+          ? '再現テストを残すため、$verifyWords は走りません（確認は「テストを実行」）'
+          : '文書だけの指示のため、$verifyWords は走りません';
+    } else if (!isFlutter && !isSwift) {
       if (verifyRequested) {
         verifyStopNote = '$kindLabel は Flutter ではないため、analyze／test は実行しません';
       } else if (i.autoApply && expectsPatch) {
@@ -413,25 +415,29 @@ abstract final class CodingAgentFlow {
       steps.add(
         CodingFlowStep(
           CodingFlowStepKind.analyze,
-          'flutter analyze',
-          detail: !i.autoApply && expectsPatch
-              ? '未適用の Patch は含まれません（現状のコードが対象）'
-              : 'エラーがあれば失敗として扱う',
+          isSwift ? 'ビルド（swift build または xcodebuild build）' : 'flutter analyze',
+          detail: isSwift
+              ? 'テストは走らない。エラーがあれば失敗として扱う'
+              : (!i.autoApply && expectsPatch
+                    ? '未適用の Patch は含まれません（現状のコードが対象）'
+                    : 'エラーがあれば失敗として扱う'),
           conditional: verifyIfWritten,
         ),
       );
-      steps.add(
-        CodingFlowStep(
-          CodingFlowStepKind.test,
-          'flutter test',
-          detail: 'analyze が通ったときだけ実行',
-          conditional: verifyIfWritten,
-        ),
-      );
+      if (!isSwift) {
+        steps.add(
+          CodingFlowStep(
+            CodingFlowStepKind.test,
+            'flutter test',
+            detail: 'analyze が通ったときだけ実行',
+            conditional: verifyIfWritten,
+          ),
+        );
+      }
       endings.add(
-        const CodingFlowEnding(
+        CodingFlowEnding(
           CodingFlowEndingKind.success,
-          'analyze・test とも成功 → 完了',
+          isSwift ? 'ビルド成功 → 完了' : 'analyze・test とも成功 → 完了',
           detail: '成功を報告して終わり',
         ),
       );
@@ -451,9 +457,9 @@ abstract final class CodingAgentFlow {
               ),
             const CodingFlowStep(CodingFlowStepKind.fix, '修正 Patch を生成'),
             const CodingFlowStep(CodingFlowStepKind.apply, '自動適用'),
-            const CodingFlowStep(
+            CodingFlowStep(
               CodingFlowStepKind.analyze,
-              'analyze → test をやり直し',
+              isSwift ? 'ビルドをやり直し' : 'analyze → test をやり直し',
             ),
           ],
         );
@@ -473,13 +479,15 @@ abstract final class CodingAgentFlow {
           ),
         );
       }
-      endings.add(
-        const CodingFlowEnding(
-          CodingFlowEndingKind.manual,
-          '新規パッケージが必要なら人が追加して止まる',
-          detail: 'pubspec.yaml の追記とインストールは自動では行いません',
-        ),
-      );
+      if (!isSwift) {
+        endings.add(
+          const CodingFlowEnding(
+            CodingFlowEndingKind.manual,
+            '新規パッケージが必要なら人が追加して止まる',
+            detail: 'pubspec.yaml の追記とインストールは自動では行いません',
+          ),
+        );
+      }
     } else if (verifyStopNote != null) {
       steps.add(
         CodingFlowStep(
@@ -558,7 +566,9 @@ abstract final class CodingAgentFlow {
       }
     } else if (expectsPatch) {
       notes.add(
-        '自動実行を ON にすると、適用後に（Flutter なら）analyze → test まで進み、失敗時は自動修正します。',
+        isSwift
+            ? '自動実行を ON にすると、適用後にビルドまで進み、失敗時は自動修正します。'
+            : '自動実行を ON にすると、適用後に（Flutter なら）analyze → test まで進み、失敗時は自動修正します。',
       );
     }
 
@@ -593,6 +603,7 @@ abstract final class CodingAgentFlow {
         analyzeOnly: analyzeOnly,
         verifyOnly: verifyOnly,
         verifyStopNote: verifyStopNote != null,
+        buildOnly: isSwift,
       ),
       verdict: verdict,
       steps: List.unmodifiable(steps),
@@ -681,22 +692,35 @@ abstract final class CodingAgentFlow {
     required bool analyzeOnly,
     required bool verifyOnly,
     required bool verifyStopNote,
+    required bool buildOnly,
   }) {
     if (decompose) return 'タスクを分解して示すだけです。ファイルは変わりません。';
     if (analyzeOnly) return '分析して回答するだけです。ファイルは変わりません。';
     if (verifyStopNote) return 'このワークスペースでは analyze／test を実行できません。';
     if (verifyOnly) {
+      if (buildOnly) {
+        return verdict.autoFixSets > 0
+            ? '現状をビルドで確認します。'
+            : '現状をビルドで確認し、結果を報告します（自動修正なし）。';
+      }
       return verdict.autoFixSets > 0
           ? '現状を analyze → test で確認します。'
           : '現状を analyze → test で確認し、結果を報告します（自動修正なし）。';
     }
     switch (verdict.verifies) {
       case CodingFlowVerifies.yes:
+        if (buildOnly) {
+          return verdict.autoFixSets > 0
+              ? 'Patch を適用し、ビルドまで自動で進みます。失敗時は最大 ${verdict.autoFixSets} セット自動修正します。'
+              : 'ビルドまで進みます。';
+        }
         return verdict.autoFixSets > 0
             ? 'Patch を適用し、テストまで自動で進みます。失敗時は最大 ${verdict.autoFixSets} セット自動修正します。'
             : 'テストまで進みます。';
       case CodingFlowVerifies.ifWritten:
-        return 'Patch を出したら自動で適用し、テストまで進みます。回答だけなら何も変わりません。';
+        return buildOnly
+            ? 'Patch を出したら自動で適用し、ビルドまで進みます。回答だけなら何も変わりません。'
+            : 'Patch を出したら自動で適用し、テストまで進みます。回答だけなら何も変わりません。';
       case CodingFlowVerifies.none:
         break;
     }

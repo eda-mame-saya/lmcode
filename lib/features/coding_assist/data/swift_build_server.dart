@@ -6,22 +6,29 @@ import 'package:path/path.dart' as p;
 import '../domain/coding_swift_launch.dart';
 import 'sourcekit_toolchain.dart';
 
-/// ワークスペース直下の `.xcodeproj` / `Package.swift` を見る。
+/// ワークスペース直下の `.xcworkspace` / `.xcodeproj` / `Package.swift` を見る。
+///
+/// `.xcworkspace` が1つあれば、同じ場所の `.xcodeproj` より優先する。
 CodingSwiftRootPlan inspectSwiftWorkspaceRoot(String root) {
   final dir = Directory(root);
   if (!dir.existsSync()) return const CodingSwiftRootPlan.inactive();
   final projects = <String>[];
+  final workspaces = <String>[];
   var hasPackage = false;
   for (final entity in dir.listSync(followLinks: false)) {
     final name = p.basename(entity.path);
+    if (entity is! Directory && entity is! File) continue;
     if (name.endsWith('.xcodeproj') && entity is Directory) {
       projects.add(name);
+    } else if (name.endsWith('.xcworkspace') && entity is Directory) {
+      workspaces.add(name);
     } else if (name == 'Package.swift' && entity is File) {
       hasPackage = true;
     }
   }
   return CodingSwiftRootPlan.from(
     xcodeprojNames: projects,
+    xcworkspaceNames: workspaces,
     hasPackageSwift: hasPackage,
   );
 }
@@ -30,47 +37,67 @@ class XcodeIndexSettings {
   const XcodeIndexSettings({
     required this.schemes,
     required this.compilerArguments,
+    this.selectedScheme,
+    this.destination,
   });
 
   final List<String> schemes;
+  final String? selectedScheme;
+  final String? destination;
 
-  /// 空なら索引設定を取っていない（スキームが1つでない、または取得失敗）。
+  /// 空なら索引設定を取れていない。
   final Map<String, List<String>> compilerArguments;
 
   bool get loaded => compilerArguments.isNotEmpty;
 }
 
-/// スキームが1つのときだけ `showBuildSettingsForIndex` を実行する。
+/// 選んだスキームで `showBuildSettingsForIndex` を実行する。
+///
+/// スキームが複数でもオフにしない。destination はプロジェクトの SDK に合わせ、
+/// 取れなければ次の候補を試す。
 Future<XcodeIndexSettings?> loadXcodeIndexSettings({
   required SourceKitToolchain toolchain,
-  required String projectPath,
+  required String workspaceRoot,
+  required CodingSwiftRootPlan plan,
+  String? preferredScheme,
 }) async {
+  final containerName = plan.containerName;
+  if (containerName == null || !plan.usesXcode) return null;
+  final workspace = plan.kind == CodingSwiftRootKind.xcodeWorkspace;
+  final containerPath = p.join(workspaceRoot, containerName);
   final listed = await _run(
     toolchain,
     [
       '-list',
       '-json',
-      '-project',
-      projectPath,
+      workspace ? '-workspace' : '-project',
+      containerPath,
     ],
   );
   if (listed == null) return null;
   final schemes = codingSwiftSchemes(listed);
-  if (schemes.length != 1) {
+  final scheme = codingSwiftPickScheme(
+    schemes: schemes,
+    preferred: preferredScheme,
+    containerName: containerName,
+  );
+  if (scheme == null) {
     return XcodeIndexSettings(schemes: schemes, compilerArguments: const {});
   }
-  const destinations = <String>[
-    'platform=macOS,arch=arm64',
-    'generic/platform=macOS',
-  ];
+  final hint = await _platformHint(
+    workspaceRoot: workspaceRoot,
+    plan: plan,
+    scheme: scheme,
+  );
+  final destinations = codingSwiftDestinationCandidates(hint);
   for (final destination in destinations) {
     final raw = await _run(
       toolchain,
       [
-        '-project',
-        projectPath,
+        workspace ? '-workspace' : '-project',
+        containerPath,
         '-scheme',
-        schemes.single,
+        scheme,
         '-destination',
         destination,
         '-showBuildSettingsForIndex',
@@ -79,10 +106,81 @@ Future<XcodeIndexSettings?> loadXcodeIndexSettings({
     if (raw == null) continue;
     final args = codingSwiftCompilerArguments(raw);
     if (args.isNotEmpty) {
-      return XcodeIndexSettings(schemes: schemes, compilerArguments: args);
+      return XcodeIndexSettings(
+        schemes: schemes,
+        selectedScheme: scheme,
+        destination: destination,
+        compilerArguments: args,
+      );
     }
   }
-  return XcodeIndexSettings(schemes: schemes, compilerArguments: const {});
+  return XcodeIndexSettings(
+    schemes: schemes,
+    selectedScheme: scheme,
+    compilerArguments: const {},
+  );
+}
+
+/// ビルド用にスキーム一覧だけ取る。索引設定は取らない。
+Future<List<String>?> loadXcodeSchemeNames({
+  required SourceKitToolchain toolchain,
+  required String workspaceRoot,
+  required CodingSwiftRootPlan plan,
+}) async {
+  final containerName = plan.containerName;
+  if (containerName == null || !plan.usesXcode) return null;
+  final workspace = plan.kind == CodingSwiftRootKind.xcodeWorkspace;
+  final listed = await _run(
+    toolchain,
+    [
+      '-list',
+      '-json',
+      workspace ? '-workspace' : '-project',
+      p.join(workspaceRoot, containerName),
+    ],
+  );
+  if (listed == null) return null;
+  return codingSwiftSchemes(listed);
+}
+
+Future<String?> _platformHint({
+  required String workspaceRoot,
+  required CodingSwiftRootPlan plan,
+  required String scheme,
+}) async {
+  final projectRel = await _projectRelForHint(
+    workspaceRoot: workspaceRoot,
+    plan: plan,
+    scheme: scheme,
+  );
+  if (projectRel == null) return null;
+  final file = File(p.join(workspaceRoot, projectRel, 'project.pbxproj'));
+  if (!file.existsSync()) return null;
+  try {
+    return await file.readAsString();
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<String?> _projectRelForHint({
+  required String workspaceRoot,
+  required CodingSwiftRootPlan plan,
+  required String scheme,
+}) async {
+  final name = plan.containerName;
+  if (name == null) return null;
+  if (plan.kind == CodingSwiftRootKind.xcodeProject) return name;
+  final data = File(p.join(workspaceRoot, name, 'contents.xcworkspacedata'));
+  if (!data.existsSync()) return null;
+  try {
+    return codingXcworkspaceProjectRef(
+      xml: await data.readAsString(),
+      scheme: scheme,
+    );
+  } catch (_) {
+    return null;
+  }
 }
 
 Future<String?> _run(SourceKitToolchain toolchain, List<String> args) async {

@@ -1131,6 +1131,11 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
                       swiftLspStatus: _swiftLsp.statusMessage,
                       dartServerRunning: _dartLsp.isReady,
                       swiftServerRunning: _swiftLsp.isReady,
+                      swiftSchemes: _swiftLsp.schemes,
+                      swiftScheme: _swiftLsp.selectedScheme,
+                      onSelectSwiftScheme: (scheme) {
+                        _swiftLsp.selectScheme(scheme);
+                      },
                     ),
                   ],
                 ),

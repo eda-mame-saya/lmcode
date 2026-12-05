@@ -14,7 +14,8 @@ String? codingVerifyFirstError(String log, {int maxChars = 160}) {
     String? hit;
     if (analyze != null) {
       hit = analyze.group(1);
-    } else if (line.contains('[E]') ||
+    } else if (line.contains(': error:') ||
+        line.contains('[E]') ||
         line.contains('Error:') ||
         line.contains('Some tests failed')) {
       hit = line.trim();

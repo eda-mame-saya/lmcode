@@ -52,6 +52,7 @@ class CodingFlutterVerifyInput {
     this.verifyRequested = false,
     this.packageInstallNeeded = false,
     this.documentOnly = false,
+    this.buildOnly = false,
   });
 
   final CodingFlutterVerifyPhase phase;
@@ -86,6 +87,9 @@ class CodingFlutterVerifyInput {
   /// 文書だけの＋。書き込みがあっても analyze／test に進まない。
   /// 「テストを実行」が同時なら [verifyRequested] 側を優先する。
   final bool documentOnly;
+
+  /// 前段のビルドだけで終える（Xcode / Swift）。成功しても test には進まない。
+  final bool buildOnly;
 }
 
 class CodingFlutterVerifyDecision {
@@ -119,7 +123,9 @@ abstract final class CodingFlutterVerifyPolicy {
         (input.autoApplyEnabled || input.verifyRequested)) {
       return _packageInstallStop(input)!;
     }
-    if (input.kind != CodingWorkspaceKind.flutter) {
+    final verifiesHere = input.kind == CodingWorkspaceKind.flutter ||
+        input.kind == CodingWorkspaceKind.swiftXcode;
+    if (!verifiesHere) {
       if (input.verifyRequested) {
         return const CodingFlutterVerifyDecision(
           CodingFlutterVerifyAction.stopKeepAuto,
@@ -185,7 +191,8 @@ abstract final class CodingFlutterVerifyPolicy {
       }
       final code = input.exitCode ?? 1;
       if (code == 0) {
-        if (input.phase == CodingFlutterVerifyPhase.afterAnalyze) {
+        if (input.phase == CodingFlutterVerifyPhase.afterAnalyze &&
+            !input.buildOnly) {
           return const CodingFlutterVerifyDecision(
             CodingFlutterVerifyAction.runTest,
           );
@@ -213,7 +220,8 @@ abstract final class CodingFlutterVerifyPolicy {
     }
     final code = input.exitCode ?? 1;
     if (code == 0) {
-      if (input.phase == CodingFlutterVerifyPhase.afterAnalyze) {
+      if (input.phase == CodingFlutterVerifyPhase.afterAnalyze &&
+          !input.buildOnly) {
         return const CodingFlutterVerifyDecision(
           CodingFlutterVerifyAction.runTest,
         );

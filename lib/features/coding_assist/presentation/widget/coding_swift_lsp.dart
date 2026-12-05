@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import 'package:re_editor/re_editor.dart';
 
 import '../../data/coding_lsp_symbol_index.dart';
+import '../../data/coding_xcode_selection_store.dart';
 import '../../data/dart_analysis_server_client.dart';
 import '../../data/sourcekit_toolchain.dart';
 import '../../data/swift_build_server.dart';
@@ -15,11 +16,17 @@ import 'coding_dart_completion.dart';
 /// WS オープン時に sourcekit-lsp を起動し、Swift の補完と定義を橋渡しする。
 class CodingSwiftLspController extends ChangeNotifier
     implements CodingLspCompletionSource {
+  CodingSwiftLspController({CodingXcodeSelectionStore? selectionStore})
+      : _selectionStore = selectionStore ?? CodingXcodeSelectionStore();
+
+  final CodingXcodeSelectionStore _selectionStore;
   DartAnalysisServerClient? _client;
   CodingLspSymbolIndex? _symbols;
   SwiftBuildServerFiles? _bridge;
   String? _status;
   String? _workspaceRoot;
+  List<String> _schemes = const [];
+  String? _selectedScheme;
   bool _disposed = false;
   int _attachTicket = 0;
   final _docVersions = <String, int>{};
@@ -33,8 +40,23 @@ class CodingSwiftLspController extends ChangeNotifier
 
   String? get statusMessage => _status;
 
+  /// `xcodebuild -list` で見えたスキーム。複数のときステータスバーから選ぶ。
+  List<String> get schemes => _schemes;
+
+  String? get selectedScheme => _selectedScheme;
+
   @override
   bool get isReady => _client?.isRunning == true;
+
+  /// スキームを覚え直し、sourcekit-lsp をそのスキームで起動し直す。
+  Future<void> selectScheme(String scheme) async {
+    final root = _workspaceRoot;
+    final name = scheme.trim();
+    if (root == null || root.isEmpty || name.isEmpty) return;
+    if (!_schemes.contains(name)) return;
+    await _selectionStore.writeScheme(root, name);
+    await attachWorkspace(workspaceRoot: root);
+  }
   CodingLspSymbolIndex? get symbols => isReady ? _symbols : null;
 
   String? get workspaceRoot => _workspaceRoot;
@@ -75,28 +97,33 @@ class CodingSwiftLspController extends ChangeNotifier
       return;
     }
 
-    if (plan.kind == CodingSwiftRootKind.xcodeProject) {
+    if (plan.usesXcode) {
       _setStatus('Swift補完: 索引設定を取得中…');
-      final projectPath = p.join(root, plan.xcodeprojName!);
+      final preferred = await _selectionStore.readScheme(root);
+      if (!_current(ticket)) return;
       final settings = await loadXcodeIndexSettings(
         toolchain: toolchain,
-        projectPath: projectPath,
+        workspaceRoot: root,
+        plan: plan,
+        preferredScheme: preferred,
       );
       if (!_current(ticket)) return;
       if (settings == null) {
         _setStatus('Swift補完: 索引設定の取得に失敗');
         return;
       }
-      if (settings.schemes.length != 1) {
-        _setStatus(
-          settings.schemes.isEmpty
-              ? 'Swift補完: スキームが無いためオフ'
-              : 'Swift補完: スキームが複数のためオフ',
-        );
+      _schemes = settings.schemes;
+      _selectedScheme = settings.selectedScheme;
+      if (settings.schemes.isEmpty || settings.selectedScheme == null) {
+        _setStatus('Swift補完: スキームが無いためオフ');
         return;
       }
+      await _selectionStore.writeScheme(root, settings.selectedScheme!);
+      if (!_current(ticket)) return;
       if (!settings.loaded) {
-        _setStatus('Swift補完: 索引設定の取得に失敗');
+        _setStatus(
+          'Swift補完: 索引設定の取得に失敗（スキーム ${settings.selectedScheme}）',
+        );
         return;
       }
       final bridge = await SwiftBuildServerFiles.install(
@@ -134,7 +161,12 @@ class CodingSwiftLspController extends ChangeNotifier
         workspaceRoot: root,
         syncDocument: syncDocument,
       );
-      _setStatus('Swift補完: 準備完了');
+      final scheme = _selectedScheme;
+      _setStatus(
+        scheme == null || scheme.isEmpty
+            ? 'Swift補完: 準備完了'
+            : 'Swift補完: 準備完了（$scheme）',
+      );
     } catch (e) {
       await client.stop();
       await _bridge?.removeOwnedBuildServer();
@@ -158,6 +190,8 @@ class CodingSwiftLspController extends ChangeNotifier
     emptyKeys.clear();
     _docVersions.clear();
     _openUris.clear();
+    _schemes = const [];
+    _selectedScheme = null;
     final client = _client;
     _client = null;
     _symbols = null;
