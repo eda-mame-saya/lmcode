@@ -255,7 +255,7 @@ class LocalLlmClient {
   }) {
     return chatMessagesStream(
       settings: settings,
-      messages: [
+      messages: <Map<String, dynamic>>[
         {'role': 'user', 'content': prompt},
       ],
       onProgress: onProgress,
@@ -272,7 +272,7 @@ class LocalLlmClient {
   /// S13／S16 向け SSE stream（会話履歴付き）。
   Future<String> chatMessagesStream({
     required LocalLlmConnectionSettings settings,
-    required List<Map<String, String>> messages,
+    required List<Map<String, dynamic>> messages,
     void Function(AiGenerationProgress progress)? onProgress,
     String systemPrompt =
         'あなたは社内向けの有用なアシスタントです。簡潔に答えてください。',
@@ -313,7 +313,7 @@ class LocalLlmClient {
 
     emitProgress(phase: AiGenerationPhase.connecting);
 
-    final apiMessages = <Map<String, String>>[
+    final apiMessages = <Map<String, dynamic>>[
       {'role': 'system', 'content': systemPrompt},
       ...messages,
     ];
@@ -509,7 +509,7 @@ class LocalLlmClient {
         );
         return chatMessagesStream(
           settings: settings,
-          messages: [
+          messages: <Map<String, dynamic>>[
             ...messages,
             {
               'role': 'user',

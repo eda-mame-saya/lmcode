@@ -25,7 +25,8 @@ class _Toolbar extends StatelessWidget {
     if (!strataMode && llm.usesCustomCodingModel) {
       final id = llm.codingCustomModelId?.trim() ?? '';
       final file = llm.codingCustomGgufFileName?.trim() ?? '';
-      if (GemmaMtpDraft.isDraftFileName(file)) {
+      if (GemmaMtpDraft.isDraftFileName(file) ||
+          MmprojCompanion.isMmprojFileName(file)) {
         value = null;
       } else if (id.isNotEmpty && customModels.any((m) => m.id == id)) {
         value = 'custom:$id';
@@ -148,7 +149,8 @@ class _Toolbar extends StatelessWidget {
                     ),
                     items: [
                       for (final m in customModels)
-                        if (!GemmaMtpDraft.isDraftFileName(m.ggufFileName))
+                        if (!GemmaMtpDraft.isDraftFileName(m.ggufFileName) &&
+                            !MmprojCompanion.isMmprojFileName(m.ggufFileName))
                           DropdownMenuItem(
                             value: 'custom:${m.id}',
                             child: Text(

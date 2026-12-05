@@ -54,6 +54,9 @@ class ApiSettingsLocalDataSource {
       'local_llm_coding_auto_apply_patches';
   static const _prefLocalLlmCodingAutoAllowReadFile =
       'local_llm_coding_auto_allow_read_file';
+  static const _prefLocalLlmCodingImageInput =
+      'local_llm_coding_image_input';
+  static const _prefLocalLlmCodingMmproj = 'local_llm_coding_mmproj_file';
   static const _prefLocalLlmEnabled = 'local_llm_enabled';
   static const _prefDartSdkPath = 'dart_sdk_path';
   static const _prefCodingBackend = 'coding_llm_backend';
@@ -91,6 +94,9 @@ class ApiSettingsLocalDataSource {
           _preferences.getBool(_prefLocalLlmCodingAutoApply),
       codingAutoAllowReadFile:
           _preferences.getBool(_prefLocalLlmCodingAutoAllowReadFile),
+      codingImageInputEnabled:
+          _preferences.getBool(_prefLocalLlmCodingImageInput),
+      codingMmprojFileName: _preferences.getString(_prefLocalLlmCodingMmproj),
       enabled: localEnabled,
       legacyModelNameOrId: localModel,
       legacyCustomModelId: _preferences.getString(_prefLocalLlmCustomId),
@@ -222,6 +228,16 @@ class ApiSettingsLocalDataSource {
       _prefLocalLlmCodingAutoAllowReadFile,
       settings.localLlm.codingAutoAllowReadFile,
     );
+    await _preferences.setBool(
+      _prefLocalLlmCodingImageInput,
+      settings.localLlm.codingImageInputEnabled,
+    );
+    final mmproj = settings.localLlm.codingMmprojFileName?.trim() ?? '';
+    if (mmproj.isEmpty) {
+      await _preferences.remove(_prefLocalLlmCodingMmproj);
+    } else {
+      await _preferences.setString(_prefLocalLlmCodingMmproj, mmproj);
+    }
     await _preferences.setBool(
       _prefLocalLlmEnabled,
       settings.localLlm.enabled,

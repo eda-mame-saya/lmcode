@@ -92,4 +92,16 @@ class CustomLlmModelsLocalDataSource {
     final all = await list();
     await _saveAll(all.where((m) => m.id != id).toList());
   }
+
+  Future<void> update(CustomLlmModel model) async {
+    final all = await list();
+    final next = [
+      for (final current in all)
+        if (current.id == model.id) model else current,
+    ];
+    if (!next.any((current) => current.id == model.id)) {
+      throw StateError('モデルが見つかりません');
+    }
+    await _saveAll(next);
+  }
 }

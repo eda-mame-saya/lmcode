@@ -15,6 +15,8 @@ class LocalLlmConnectionSettings {
     this.codingThinkingEnabled = false,
     this.codingAutoApplyPatches = false,
     this.codingAutoAllowReadFile = false,
+    this.codingImageInputEnabled = false,
+    this.codingMmprojFileName,
     this.enabled = true,
     this.reasoningEffort,
   });
@@ -46,6 +48,12 @@ class LocalLlmConnectionSettings {
   /// 自動実行 ON のときモデルの `read_file` を許可するか。既定 OFF（禁止）。
   /// OFF のときは `不足:`／`read_file` で指名されたパスをアプリが開いて渡す。
   final bool codingAutoAllowReadFile;
+
+  /// 選択中の会話用 GGUF で画像を送るか。既定 OFF。ON のときだけ `--mmproj`。
+  final bool codingImageInputEnabled;
+
+  /// 画像入力 ON のときに使う mmproj のファイル名。
+  final String? codingMmprojFileName;
 
   /// ローカル LLM をアプリ機能で使うか。
   final bool enabled;
@@ -131,9 +139,12 @@ class LocalLlmConnectionSettings {
     bool? codingThinkingEnabled,
     bool? codingAutoApplyPatches,
     bool? codingAutoAllowReadFile,
+    bool? codingImageInputEnabled,
+    String? codingMmprojFileName,
     bool? enabled,
     String? reasoningEffort,
     bool clearCodingCustomModel = false,
+    bool clearCodingMmproj = false,
     bool clearReasoningEffort = false,
   }) {
     return LocalLlmConnectionSettings(
@@ -155,6 +166,12 @@ class LocalLlmConnectionSettings {
           codingAutoApplyPatches ?? this.codingAutoApplyPatches,
       codingAutoAllowReadFile:
           codingAutoAllowReadFile ?? this.codingAutoAllowReadFile,
+      codingImageInputEnabled: clearCodingCustomModel
+          ? false
+          : (codingImageInputEnabled ?? this.codingImageInputEnabled),
+      codingMmprojFileName: clearCodingCustomModel || clearCodingMmproj
+          ? null
+          : (codingMmprojFileName ?? this.codingMmprojFileName),
       enabled: enabled ?? this.enabled,
       reasoningEffort: clearReasoningEffort
           ? null
@@ -167,11 +184,17 @@ class LocalLlmConnectionSettings {
     required String id,
     required String label,
     required String ggufFileName,
+    required bool imageInputEnabled,
+    String? mmprojFileName,
   }) {
+    final mmproj = mmprojFileName?.trim() ?? '';
     return copyWith(
       codingCustomModelId: id,
       codingCustomModelLabel: label,
       codingCustomGgufFileName: ggufFileName,
+      codingImageInputEnabled: imageInputEnabled,
+      codingMmprojFileName: mmproj.isEmpty ? null : mmproj,
+      clearCodingMmproj: mmproj.isEmpty,
     );
   }
 
@@ -188,6 +211,8 @@ class LocalLlmConnectionSettings {
     bool? codingThinkingEnabled,
     bool? codingAutoApplyPatches,
     bool? codingAutoAllowReadFile,
+    bool? codingImageInputEnabled,
+    String? codingMmprojFileName,
     bool? enabled,
     // 旧キー（移行用。結果には会議／チャットスロットを持たない）
     String? legacyModelNameOrId,
@@ -238,6 +263,11 @@ class LocalLlmConnectionSettings {
           codingThinkingEnabled ?? legacyThinkingEnabled ?? false,
       codingAutoApplyPatches: codingAutoApplyPatches ?? false,
       codingAutoAllowReadFile: codingAutoAllowReadFile ?? false,
+      codingImageInputEnabled: codingImageInputEnabled ?? false,
+      codingMmprojFileName: () {
+        final name = codingMmprojFileName?.trim() ?? '';
+        return name.isEmpty ? null : name;
+      }(),
       enabled: enabled ?? true,
     );
   }

@@ -3,7 +3,10 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../../injection.dart';
+import '../../../generative_ai/data/local_llm_client.dart';
+import '../../../generative_ai/data/local_llm_server_launcher.dart';
 import '../../../generative_ai/domain/gemma_mtp_draft.dart';
+import '../../../generative_ai/domain/mmproj_companion.dart';
 import '../../data/datasources/custom_llm_models_local_datasource.dart';
 import '../../domain/entities/custom_llm_model.dart';
 import '../../domain/usecases/get_connection_settings.dart';
@@ -95,7 +98,8 @@ class _AddLlmModelPageState extends State<AddLlmModelPage> {
         label: _nameController.text,
       );
       final isDraft = GemmaMtpDraft.isDraftFileName(model.ggufFileName);
-      if (selectAfter && !isDraft) {
+      final isMmproj = MmprojCompanion.isMmprojFileName(model.ggufFileName);
+      if (selectAfter && !isDraft && !isMmproj) {
         final current = await getIt<GetConnectionSettings>()();
         await getIt<SaveConnectionSettings>()(
           current.copyWith(
@@ -103,6 +107,8 @@ class _AddLlmModelPageState extends State<AddLlmModelPage> {
               id: model.id,
               label: model.label,
               ggufFileName: model.ggufFileName,
+              imageInputEnabled: model.imageInputEnabled,
+              mmprojFileName: model.mmprojFileName,
             ),
           ),
         );
@@ -115,6 +121,9 @@ class _AddLlmModelPageState extends State<AddLlmModelPage> {
         _info = isDraft
             ? '「${model.label}」を下書き係として配置しました。'
                 '対応する Gemma 4 本体を選ぶと、起動時に自動で併用します'
+            : isMmproj
+            ? '「${model.label}」を画像投影（mmproj）として配置しました。'
+                '会話用モデルの「画像入力」をオンにすると使います'
             : selectAfter
                 ? '「${model.label}」を取り込み、コーディング用モデルにしました'
                     '（エンジン設定で保存すると再起動されます）'
@@ -128,6 +137,131 @@ class _AddLlmModelPageState extends State<AddLlmModelPage> {
         _error = '$e';
       });
     }
+  }
+
+  Future<void> _setImageInput(CustomLlmModel model, bool enabled) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+      _info = null;
+    });
+    try {
+      var next = model.copyWith(imageInputEnabled: enabled);
+      if (enabled) {
+        final names = await getIt<LocalLlmServerLauncher>().siblingGgufFileNames(
+          model.ggufFileName,
+        );
+        final options = MmprojCompanion.candidates(
+          targetFileName: model.ggufFileName,
+          siblingFileNames: names,
+        );
+        var picked = MmprojCompanion.selectFileName(
+          targetFileName: model.ggufFileName,
+          siblingFileNames: names,
+          rememberedFileName: model.mmprojFileName,
+        );
+        if (picked == null) {
+          if (options.isEmpty) {
+            if (!mounted) return;
+            setState(() {
+              _busy = false;
+              _error = '同じフォルダに mmproj の GGUF がありません。'
+                  'mmproj-BF16.gguf などを本体の横に置いてからオンにしてください';
+            });
+            return;
+          }
+          if (!mounted) return;
+          picked = await _pickMmproj(options);
+          if (picked == null) {
+            if (!mounted) return;
+            setState(() => _busy = false);
+            return;
+          }
+        }
+        next = next.copyWith(mmprojFileName: picked);
+      }
+      await getIt<CustomLlmModelsLocalDataSource>().update(next);
+      final restarted = await _syncRunningModel(next);
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _info = enabled
+            ? '「${next.label}」の画像入力をオンにしました'
+                '（${next.mmprojFileName}）${restarted ? '。サーバを再起動しました' : ''}'
+            : '「${next.label}」の画像入力をオフにしました'
+                '${restarted ? '。サーバを再起動しました' : ''}';
+      });
+      await _reload();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = '$e';
+      });
+    }
+  }
+
+  Future<bool> _syncRunningModel(CustomLlmModel model) async {
+    final current = await getIt<GetConnectionSettings>()();
+    final llm = current.localLlm;
+    final active = llm.codingCustomModelId == model.id ||
+        (llm.codingCustomGgufFileName != null &&
+            llm.codingCustomGgufFileName == model.ggufFileName);
+    if (!active) return false;
+    final next = llm.withCustomCodingModel(
+      id: model.id,
+      label: model.label,
+      ggufFileName: model.ggufFileName,
+      imageInputEnabled: model.imageInputEnabled,
+      mmprojFileName: model.mmprojFileName,
+    );
+    await getIt<SaveConnectionSettings>()(current.copyWith(localLlm: next));
+    if (!next.isCodingUsable) return false;
+    await getIt<LocalLlmServerLauncher>().applySettings(
+      settings: next.forServer(),
+      previous: llm.forServer(),
+      isHealthy: getIt<LocalLlmClient>().isReachable,
+      onStatus: (message) {
+        if (!mounted) return;
+        setState(() => _info = message);
+      },
+    );
+    return true;
+  }
+
+  Future<String?> _pickMmproj(List<String> options) {
+    return showDialog<String>(
+      context: context,
+      builder: (context) {
+        return SimpleDialog(
+          title: const Text('mmproj を選択'),
+          children: [
+            for (final name in options)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(context, name),
+                child: Text(name),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  String _modelSubtitle(CustomLlmModel model) {
+    if (GemmaMtpDraft.isDraftFileName(model.ggufFileName)) {
+      return '${model.ggufFileName}（MTP 下書き係）';
+    }
+    if (MmprojCompanion.isMmprojFileName(model.ggufFileName)) {
+      return '${model.ggufFileName}（画像投影）';
+    }
+    if (!model.imageInputEnabled) return model.ggufFileName;
+    final mmproj = model.mmprojFileName?.trim() ?? '';
+    return '${model.ggufFileName}\n画像入力: ${mmproj.isEmpty ? '未選択' : mmproj}';
+  }
+
+  bool _isConversationModel(CustomLlmModel model) {
+    return !GemmaMtpDraft.isDraftFileName(model.ggufFileName) &&
+        !MmprojCompanion.isMmprojFileName(model.ggufFileName);
   }
 
   @override
@@ -149,7 +283,8 @@ class _AddLlmModelPageState extends State<AddLlmModelPage> {
           const SizedBox(height: 8),
           Text(
             '独自の GGUF をアプリの models フォルダへ取り込み、エンジン設定のモデル一覧から選べます。'
-            'mtp- で始まるファイルは Gemma 4 の下書き係で、一覧には出ません。',
+            'mtp- で始まるファイルは Gemma 4 の下書き係、'
+            'mmproj で始まるファイルは画像投影です。どちらも会話モデルにはしません。',
             style: theme.textTheme.bodyMedium,
           ),
           const SizedBox(height: 12),
@@ -241,21 +376,43 @@ class _AddLlmModelPageState extends State<AddLlmModelPage> {
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text(m.label),
-                subtitle: Text(
-                  GemmaMtpDraft.isDraftFileName(m.ggufFileName)
-                      ? '${m.ggufFileName}（MTP 下書き係）'
-                      : m.ggufFileName,
-                ),
-                trailing: IconButton(
-                  tooltip: '一覧から削除（ファイルは残ります）',
-                  onPressed: _busy
-                      ? null
-                      : () async {
-                          await getIt<CustomLlmModelsLocalDataSource>()
-                              .remove(m.id);
-                          await _reload();
-                        },
-                  icon: const Icon(Icons.delete_outline),
+                isThreeLine: m.imageInputEnabled && _isConversationModel(m),
+                subtitle: Text(_modelSubtitle(m)),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_isConversationModel(m)) ...[
+                      const Text('画像'),
+                      Switch(
+                        value: m.imageInputEnabled,
+                        onChanged: _busy
+                            ? null
+                            : (value) => _setImageInput(m, value),
+                      ),
+                      if (m.imageInputEnabled)
+                        IconButton(
+                          tooltip: 'mmproj を選び直す',
+                          onPressed: _busy
+                              ? null
+                              : () => _setImageInput(
+                                  m.copyWith(clearMmprojFileName: true),
+                                  true,
+                                ),
+                          icon: const Icon(Icons.tune),
+                        ),
+                    ],
+                    IconButton(
+                      tooltip: '一覧から削除（ファイルは残ります）',
+                      onPressed: _busy
+                          ? null
+                          : () async {
+                              await getIt<CustomLlmModelsLocalDataSource>()
+                                  .remove(m.id);
+                              await _reload();
+                            },
+                      icon: const Icon(Icons.delete_outline),
+                    ),
+                  ],
                 ),
               ),
         ],

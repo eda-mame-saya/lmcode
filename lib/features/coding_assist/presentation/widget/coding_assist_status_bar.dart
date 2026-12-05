@@ -29,7 +29,13 @@ class _StatusBar extends StatelessWidget {
         ? state.mtpDraftFileName
         : null;
     final agentProgress = [
-      mtp == null || mtp.isEmpty ? 'model:$modelLabel' : 'model:$modelLabel · MTP',
+      [
+        'model:$modelLabel',
+        if (mtp != null && mtp.isNotEmpty) 'MTP',
+        if (state.codingBackend == CodingLlmBackend.llamaCpp &&
+            (state.loadedMmprojFileName ?? '').isNotEmpty)
+          '画像',
+      ].join(' · '),
       'ctx: ${state.usedTokens} / ${state.contextSize}',
       _agentProgressLabel(state),
     ].where((e) => e.isNotEmpty).join('  ·  ');

@@ -31,6 +31,7 @@ import '../../data/coding_system_sleeper.dart';
 import '../../data/flutter_sdk_resolver.dart';
 import '../../domain/coding_add_file_conflict.dart';
 import '../../domain/coding_agent_tools.dart';
+import '../../domain/coding_image_prompt.dart';
 import '../../domain/coding_auto_loop.dart';
 import '../../domain/coding_community_search.dart';
 import '../../domain/coding_error_log_organize.dart';
@@ -150,6 +151,8 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     on<CodingAssistFolderFilesAttachRequested>(_onFolderFilesAttachRequested);
     on<CodingAssistFolderStructureAttached>(_onFolderStructureAttached);
     on<CodingAssistFolderStructureRemoved>(_onFolderStructureRemoved);
+    on<CodingAssistImagesAttached>(_onImagesAttached);
+    on<CodingAssistImageRemoved>(_onImageRemoved);
     on<CodingAssistOpenFilesAttached>(_onOpenFilesAttached);
     on<CodingAssistOpenFileAttachmentRemoved>(_onOpenFileAttachmentRemoved);
     on<CodingAssistOpenFileAttachmentsCleared>(_onOpenFileAttachmentsCleared);
@@ -436,13 +439,43 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     );
   }
 
-  List<Map<String, String>> _withPreloadReads(
+  String _launchStatus(
+    LocalLlmConnectionSettings llm,
+    LocalLlmServerApplyResult launched,
+  ) {
+    return [
+      'モデル: ${llm.resolvedCodingModelLabel}',
+      if (launched.mtpDraftFileName != null) 'MTP ${launched.mtpDraftFileName}',
+      if (launched.mmprojFileName != null) '画像 ${launched.mmprojFileName}',
+    ].join(' / ');
+  }
+
+  List<Map<String, dynamic>> _withPreloadReads(
     List<Map<String, String>> messages,
   ) {
-    if (_turnPreloadReads.isEmpty) return messages;
+    final out = <Map<String, dynamic>>[
+      for (final message in messages) Map<String, dynamic>.from(message),
+    ];
+    if (_turnPreloadReads.isEmpty) return out;
+    out.add({
+      'role': 'user',
+      'content': codingSuppliedFileBodies(_turnPreloadReads),
+    });
+    return out;
+  }
+
+  /// このターンの添付画像を、最後の user として足す。テキストだけの送信はそのまま。
+  List<Map<String, dynamic>> _apiMessagesWithImages(
+    List<Map<String, dynamic>> messages,
+    List<CodingChatMessage> thread,
+  ) {
+    if (!state.canAttachImages) return messages;
+    final paths = codingLatestTurnImagePaths(thread);
+    final content = codingImageUserContent(paths);
+    if (content == null) return messages;
     return [
       ...messages,
-      {'role': 'user', 'content': codingSuppliedFileBodies(_turnPreloadReads)},
+      {'role': 'user', 'content': content},
     ];
   }
 
@@ -787,6 +820,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     emit(state.copyWith(isLoading: true, clearError: true));
     String? error;
     String? mtpDraft;
+    String? loadedMmproj;
     var llm = const LocalLlmConnectionSettings();
     var strata = const StrataConnectionSettings();
     var codingBackend = CodingLlmBackend.llamaCpp;
@@ -885,6 +919,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         },
       );
       mtpDraft = sidecar.llamaDraft;
+      loadedMmproj = sidecar.llamaMmproj;
       strataCtx = sidecar.strataContextSize;
       if (codingBackend == CodingLlmBackend.strata) {
         strata = strata.copyWith(enabled: true);
@@ -920,9 +955,14 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
               : 'ローカルLLMがOFFです')
         : codingBackend == CodingLlmBackend.strata
         ? 'Strata 準備完了（${strata.baseUrl}・ctx $effectiveStrataCtx）'
-        : mtpDraft == null
+        : mtpDraft == null && loadedMmproj == null
         ? 'コーディング用モデル準備完了'
-        : 'MTP 下書き係を併用します（$mtpDraft）';
+        : [
+            if (mtpDraft != null) 'MTP 下書き係を併用します（$mtpDraft）',
+            if (loadedMmproj != null) '画像入力: $loadedMmproj',
+            if (mtpDraft == null && loadedMmproj == null)
+              'コーディング用モデル準備完了',
+          ].join(' / ');
 
     emit(
       state.copyWith(
@@ -957,6 +997,8 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         agentStatusMessage: statusMessage,
         mtpDraftFileName: mtpDraft,
         clearMtpDraft: mtpDraft == null,
+        loadedMmprojFileName: loadedMmproj,
+        clearLoadedMmproj: loadedMmproj == null,
         errorMessage: error,
         clearError: error == null,
       ),
@@ -1319,7 +1361,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       );
       busy = true;
       // previous を渡さないと forceRestart にならない（思考切替と同じ）。
-      final mtpDraft = await _localLlmServerLauncher.applySettings(
+      final launched = await _localLlmServerLauncher.applySettings(
         settings: llm.forServer(),
         previous: previous.forServer(),
         isHealthy: _localLlmClient.isReachable,
@@ -1345,8 +1387,10 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
             contextSize: llm.codingContextSize,
           ),
           agentStatusMessage: 'パターン: $label（ctx ${llm.codingContextSize}）',
-          mtpDraftFileName: mtpDraft,
-          clearMtpDraft: mtpDraft == null,
+          mtpDraftFileName: launched.mtpDraftFileName,
+          clearMtpDraft: launched.mtpDraftFileName == null,
+          loadedMmprojFileName: launched.mmprojFileName,
+          clearLoadedMmproj: launched.mmprojFileName == null,
         ),
       );
       busy = false;
@@ -1531,6 +1575,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
           clearAttachedSelection: true,
           clearAttachedOpenFiles: true,
           clearAttachedFolderStructures: true,
+          clearPendingImages: true,
           clearAppliedPromptActions: true,
           usedTokens: _estimateUsedTokens(
             messages: const [],
@@ -1808,18 +1853,23 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       await _sendWireframe(emit);
       return;
     }
-    final requestText = state.draft.trim();
+    final requestText = rawDraft.isEmpty && state.pendingImagePaths.isNotEmpty
+        ? '添付した画像を見て答えてください。'
+        : state.draft.trim();
     final fixedPrompts = List<CodingPromptAction>.from(
       state.appliedPromptActions,
     );
-    final text = _composeUserTextWithAttachments(
+    var text = _composeUserTextWithAttachments(
       codingAssistApplyPromptActions(
-        state.draft,
+        requestText,
         fixedPrompts,
         omitReadFile: state.localLlm.codingAutoOmitsReadFile,
         kind: state.index?.kind ?? CodingWorkspaceKind.generic,
       ),
     );
+    if (text.trim().isEmpty && state.pendingImagePaths.isNotEmpty) {
+      text = requestText;
+    }
     if (text.trim().isEmpty) return;
     _discardUnprocessedCards(emit);
     _resetFlutterVerifyCycle();
@@ -2117,6 +2167,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         fixedPrompts: const [CodingPromptAction.wireframeUi],
         requestText: request.isEmpty ? null : request,
         historyChips: chips,
+        imagePaths: List<String>.from(state.pendingImagePaths),
       );
       var messages = [...baseMessages, userMsg];
       var title = thread.title;
@@ -2175,6 +2226,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
           clearAttachedSelection: true,
           clearAttachedOpenFiles: true,
           clearAttachedFolderStructures: true,
+          clearPendingImages: true,
           usedTokens: used,
           warningLevel: warn,
           agentStatusMessage: '下絵を考え中…',
@@ -3291,6 +3343,9 @@ $avoid$guidance
           (recordComposerAttachments
               ? _historyChipsFromState()
               : const <CodingHistoryChip>[]);
+      final imagePaths = recordComposerAttachments
+          ? List<String>.from(state.pendingImagePaths)
+          : const <String>[];
       final userMsg = CodingChatMessage(
         role: CodingMessageRole.user,
         content: userText,
@@ -3298,6 +3353,7 @@ $avoid$guidance
         fixedPrompts: fixedPrompts,
         requestText: cycleRequest.isEmpty ? null : cycleRequest,
         historyChips: chips,
+        imagePaths: imagePaths,
       );
       var messages = [...baseMessages, userMsg];
       var title = thread.title;
@@ -3391,6 +3447,7 @@ $avoid$guidance
           clearAttachedSelection: clearDraft,
           clearAttachedOpenFiles: clearDraft,
           clearAttachedFolderStructures: clearDraft,
+          clearPendingImages: clearDraft,
           usedTokens: used,
           warningLevel: warn,
           agentStatusMessage:
@@ -3616,16 +3673,19 @@ $avoid$guidance
             return;
           }
 
-          final apiMessages = _withPreloadReads(
-            CodingApiContextBuilder.buildApiMessages(
-              _messagesWithFreshWrites(messages),
-              compactedSummary: current.compactedSummary,
-              compactedUpToExclusive: current.compactedUpToExclusive,
-              symbolTools: symbolIndex?.isReady == true,
-              autoExecute: autoExecute,
-              pendingPatchPaths: _pendingPatchPaths(current),
-              harness: state.harness,
+          final apiMessages = _apiMessagesWithImages(
+            _withPreloadReads(
+              CodingApiContextBuilder.buildApiMessages(
+                _messagesWithFreshWrites(messages),
+                compactedSummary: current.compactedSummary,
+                compactedUpToExclusive: current.compactedUpToExclusive,
+                symbolTools: symbolIndex?.isReady == true,
+                autoExecute: autoExecute,
+                pendingPatchPaths: _pendingPatchPaths(current),
+                harness: state.harness,
+              ),
             ),
+            messages,
           );
 
           _resetStreamGuard();
@@ -5187,9 +5247,15 @@ $avoid$guidance
           harness: state.harness,
           restoreReadPaths: restoreReadPaths,
         );
-    final apiMessages = deliverableMessages == null
-        ? _withPreloadReads(built)
-        : built;
+    final apiMessages = _apiMessagesWithImages(
+      deliverableMessages == null
+          ? _withPreloadReads(built)
+          : [
+              for (final message in built)
+                Map<String, dynamic>.from(message),
+            ],
+      messages,
+    );
     var lastStreamEmit = DateTime.fromMillisecondsSinceEpoch(0);
     _resetStreamGuard();
     var reply = await _localLlmClient.chatMessagesStream(
@@ -7753,6 +7819,7 @@ $avoid$guidance
         clearAttachedSelection: true,
         clearAttachedOpenFiles: true,
         clearAttachedFolderStructures: true,
+        clearPendingImages: true,
         clearAppliedPromptActions: true,
         usedTokens: used,
         warningLevel: CodingContextWarningLevel.none,
@@ -7822,6 +7889,7 @@ $avoid$guidance
           clearAttachedSelection: true,
           clearAttachedOpenFiles: true,
           clearAttachedFolderStructures: true,
+          clearPendingImages: true,
           clearAppliedPromptActions: true,
           usedTokens: used,
           warningLevel: warn,
@@ -7933,7 +8001,67 @@ $avoid$guidance
           label: 'フォルダ構造: ${folder.chipLabel}',
           path: folder.relativePath,
         ),
+      for (final path in state.pendingImagePaths)
+        CodingHistoryChip(
+          kind: CodingHistoryChipKind.image,
+          label: p.basename(path),
+          path: path,
+        ),
     ];
+  }
+
+  void _onImagesAttached(
+    CodingAssistImagesAttached event,
+    Emitter<CodingAssistState> emit,
+  ) {
+    if (!state.canAttachImages) {
+      emit(
+        state.copyWith(
+          errorMessage: state.localLlm.codingImageInputEnabled
+              ? '画像入力の mmproj がサーバに載っていません。モデル追加画面でオンにしてください'
+              : '画像入力はオフです。モデル追加画面で、このモデルの画像入力をオンにしてください',
+        ),
+      );
+      return;
+    }
+    final next = List<String>.from(state.pendingImagePaths);
+    final rejected = <String>[];
+    for (final raw in event.paths) {
+      final path = raw.trim();
+      if (path.isEmpty || next.contains(path)) continue;
+      if (!codingIsAttachableImagePath(path)) {
+        rejected.add(p.basename(path));
+        continue;
+      }
+      if (next.length >= codingMaxAttachedImages) {
+        rejected.add(p.basename(path));
+        continue;
+      }
+      next.add(path);
+    }
+    emit(
+      state.copyWith(
+        pendingImagePaths: next,
+        errorMessage: rejected.isEmpty
+            ? null
+              : '画像は png / jpeg / webp / gif を $codingMaxAttachedImages枚までです',
+        clearError: rejected.isEmpty,
+      ),
+    );
+  }
+
+  void _onImageRemoved(
+    CodingAssistImageRemoved event,
+    Emitter<CodingAssistState> emit,
+  ) {
+    emit(
+      state.copyWith(
+        pendingImagePaths: [
+          for (final path in state.pendingImagePaths)
+            if (path != event.path) path,
+        ],
+      ),
+    );
   }
 
   Future<void> _onFolderFilesAttachRequested(
@@ -8249,12 +8377,14 @@ $avoid$guidance
         id: m.id,
         label: m.label,
         ggufFileName: m.ggufFileName,
+        imageInputEnabled: m.imageInputEnabled,
+        mmprojFileName: m.mmprojFileName,
       );
       await _saveConnectionSettings(settings.copyWith(localLlm: llm));
       if (emit.isDone) return;
       emit(state.copyWith(isLlmBusy: true, agentStatusMessage: 'モデル切替中…'));
       busy = true;
-      final mtpDraft = await _localLlmServerLauncher.applySettings(
+      final launched = await _localLlmServerLauncher.applySettings(
         settings: llm.forServer(),
         previous: previous.forServer(),
         isHealthy: _localLlmClient.isReachable,
@@ -8272,11 +8402,11 @@ $avoid$guidance
           isLlmBusy: false,
           usedTokens: used,
           warningLevel: warn,
-          agentStatusMessage: mtpDraft == null
-              ? 'モデル: ${llm.resolvedCodingModelLabel}'
-              : 'MTP 下書き係を併用します（$mtpDraft）',
-          mtpDraftFileName: mtpDraft,
-          clearMtpDraft: mtpDraft == null,
+          agentStatusMessage: _launchStatus(llm, launched),
+          mtpDraftFileName: launched.mtpDraftFileName,
+          clearMtpDraft: launched.mtpDraftFileName == null,
+          loadedMmprojFileName: launched.mmprojFileName,
+          clearLoadedMmproj: launched.mmprojFileName == null,
         ),
       );
       busy = false;
@@ -8311,7 +8441,7 @@ $avoid$guidance
         ),
       );
       // previous を渡さないと forceRestart にならず、起動済みサーバへ接続するだけで終わる。
-      final mtpDraft = await _localLlmServerLauncher.applySettings(
+      final launched = await _localLlmServerLauncher.applySettings(
         settings: llm.forServer(),
         previous: previous.forServer(),
         isHealthy: _localLlmClient.isReachable,
@@ -8326,8 +8456,10 @@ $avoid$guidance
           localLlm: llm,
           isLlmBusy: false,
           agentStatusMessage: event.enabled ? '思考モード: ON' : '思考モード: OFF',
-          mtpDraftFileName: mtpDraft,
-          clearMtpDraft: mtpDraft == null,
+          mtpDraftFileName: launched.mtpDraftFileName,
+          clearMtpDraft: launched.mtpDraftFileName == null,
+          loadedMmprojFileName: launched.mmprojFileName,
+          clearLoadedMmproj: launched.mmprojFileName == null,
         ),
       );
     } catch (e) {

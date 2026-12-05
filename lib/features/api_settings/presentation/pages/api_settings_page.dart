@@ -11,6 +11,7 @@ import '../../../../injection.dart';
 import '../../../../routes.dart';
 import '../../../../theme.dart';
 import '../../../generative_ai/domain/gemma_mtp_draft.dart';
+import '../../../generative_ai/domain/mmproj_companion.dart';
 import '../../../oss_licenses/presentation/open_oss_licenses_page.dart';
 import '../../data/datasources/custom_llm_models_local_datasource.dart';
 import '../../domain/entities/coding_llm_backend.dart';
@@ -61,7 +62,9 @@ class _ApiSettingsViewState extends State<_ApiSettingsView> {
 
   List<CustomLlmModel> get _targetModels => [
         for (final model in _customModels)
-          if (!GemmaMtpDraft.isDraftFileName(model.ggufFileName)) model,
+          if (!GemmaMtpDraft.isDraftFileName(model.ggufFileName) &&
+              !MmprojCompanion.isMmprojFileName(model.ggufFileName))
+            model,
       ];
 
   bool _controllersHydrated = false;
@@ -133,7 +136,10 @@ class _ApiSettingsViewState extends State<_ApiSettingsView> {
   }) {
     if (!enabled) return null;
     final file = fileName?.trim() ?? '';
-    if (GemmaMtpDraft.isDraftFileName(file)) return null;
+    if (GemmaMtpDraft.isDraftFileName(file) ||
+        MmprojCompanion.isMmprojFileName(file)) {
+      return null;
+    }
     final modelId = id?.trim() ?? '';
     if (modelId.isNotEmpty && _targetModels.any((m) => m.id == modelId)) {
       return 'custom:$modelId';

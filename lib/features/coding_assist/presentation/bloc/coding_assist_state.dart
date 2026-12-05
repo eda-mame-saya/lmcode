@@ -64,6 +64,7 @@ final class CodingAssistState extends Equatable {
     this.agentStatusMessage,
     this.agentProgress,
     this.mtpDraftFileName,
+    this.loadedMmprojFileName,
     this.workspaceStatusMessage,
     this.errorMessage,
     this.pendingPatches = const [],
@@ -72,6 +73,7 @@ final class CodingAssistState extends Equatable {
     this.attachedSelection,
     this.attachedOpenFiles = const [],
     this.attachedFolderStructures = const [],
+    this.pendingImagePaths = const [],
     this.usedTokens = 0,
     this.warningLevel = CodingContextWarningLevel.none,
   });
@@ -185,6 +187,9 @@ final class CodingAssistState extends Equatable {
   /// 起動中の本体に付いている MTP 下書き係のファイル名。無いときは null。
   final String? mtpDraftFileName;
 
+  /// 起動中のサーバに載っている mmproj のファイル名。無いときは null。
+  final String? loadedMmprojFileName;
+
   /// フッター中央。索引・保存・ファイル操作・git など Agent 以外の進行。
   final String? workspaceStatusMessage;
   final String? errorMessage;
@@ -202,6 +207,9 @@ final class CodingAssistState extends Equatable {
 
   /// 送信前に付けるフォルダ構造。入力欄には書かない。
   final List<CodingAttachedFolderStructure> attachedFolderStructures;
+
+  /// 送信前に付ける画像の絶対パス。画像入力がサーバに載っているときだけ。
+  final List<String> pendingImagePaths;
   final int usedTokens;
   final CodingContextWarningLevel warningLevel;
 
@@ -268,13 +276,20 @@ final class CodingAssistState extends Equatable {
     // 入力空でも取り込み／選択範囲／フォルダ構造があれば送信可
     return attachedOpenFiles.isNotEmpty ||
         attachedSelection != null ||
-        attachedFolderStructures.isNotEmpty;
+        attachedFolderStructures.isNotEmpty ||
+        pendingImagePaths.isNotEmpty;
   }
 
   bool get hasPromptAttachments =>
       attachedOpenFiles.isNotEmpty ||
       attachedSelection != null ||
-      attachedFolderStructures.isNotEmpty;
+      attachedFolderStructures.isNotEmpty ||
+      pendingImagePaths.isNotEmpty;
+
+  bool get canAttachImages =>
+      codingBackend == CodingLlmBackend.llamaCpp &&
+      localLlm.codingImageInputEnabled &&
+      (loadedMmprojFileName?.trim().isNotEmpty ?? false);
 
   bool get canEditOrRevokeLastUser {
     if (isGenerating || isLlmBusy) return false;
@@ -356,6 +371,8 @@ final class CodingAssistState extends Equatable {
     bool clearAgentProgress = false,
     String? mtpDraftFileName,
     bool clearMtpDraft = false,
+    String? loadedMmprojFileName,
+    bool clearLoadedMmproj = false,
     String? workspaceStatusMessage,
     String? errorMessage,
     List<CodingProposedPatch>? pendingPatches,
@@ -365,6 +382,7 @@ final class CodingAssistState extends Equatable {
     CodingAttachedSelection? attachedSelection,
     List<CodingAttachedOpenFile>? attachedOpenFiles,
     List<CodingAttachedFolderStructure>? attachedFolderStructures,
+    List<String>? pendingImagePaths,
     int? usedTokens,
     CodingContextWarningLevel? warningLevel,
     bool clearWorkspace = false,
@@ -378,6 +396,7 @@ final class CodingAssistState extends Equatable {
     bool clearAttachedSelection = false,
     bool clearAttachedOpenFiles = false,
     bool clearAttachedFolderStructures = false,
+    bool clearPendingImages = false,
     bool clearGenerationTrace = false,
     bool clearAgentStatus = false,
     bool clearWorkspaceStatus = false,
@@ -466,6 +485,9 @@ final class CodingAssistState extends Equatable {
       mtpDraftFileName: clearMtpDraft
           ? null
           : (mtpDraftFileName ?? this.mtpDraftFileName),
+      loadedMmprojFileName: clearLoadedMmproj
+          ? null
+          : (loadedMmprojFileName ?? this.loadedMmprojFileName),
       workspaceStatusMessage: clearWorkspaceStatus
           ? null
           : (workspaceStatusMessage ?? this.workspaceStatusMessage),
@@ -484,6 +506,9 @@ final class CodingAssistState extends Equatable {
       attachedFolderStructures: clearAttachedFolderStructures
           ? const []
           : (attachedFolderStructures ?? this.attachedFolderStructures),
+      pendingImagePaths: clearPendingImages
+          ? const []
+          : (pendingImagePaths ?? this.pendingImagePaths),
       usedTokens: usedTokens ?? this.usedTokens,
       warningLevel: warningLevel ?? this.warningLevel,
     );
@@ -509,6 +534,8 @@ final class CodingAssistState extends Equatable {
     localLlm.codingThinkingEnabled,
     localLlm.codingAutoApplyPatches,
     localLlm.codingAutoAllowReadFile,
+    localLlm.codingImageInputEnabled,
+    localLlm.codingMmprojFileName,
     localLlm.enabled,
     strata.host,
     strata.port,
@@ -559,6 +586,7 @@ final class CodingAssistState extends Equatable {
     agentStatusMessage,
     agentProgress,
     mtpDraftFileName,
+    loadedMmprojFileName,
     workspaceStatusMessage,
     errorMessage,
     pendingPatches.map(
@@ -578,6 +606,7 @@ final class CodingAssistState extends Equatable {
     attachedSelection?.endLine,
     attachedSelection?.selectedText,
     attachedOpenFiles.map((f) => '${f.relativePath}:${f.content.length}'),
+    pendingImagePaths,
     attachedFolderStructures.map((f) => '${f.relativePath}:${f.block.length}'),
     usedTokens,
     warningLevel,

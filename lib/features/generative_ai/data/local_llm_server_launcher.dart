@@ -6,8 +6,20 @@ import 'package:path/path.dart' as p;
 
 import '../../api_settings/domain/entities/local_llm_connection_settings.dart';
 import '../domain/gemma_mtp_draft.dart';
+import '../domain/mmproj_companion.dart';
 import 'local_llm_runtime_paths.dart';
 import 'sidecar_health_wait.dart';
+
+/// llama-server の起動結果。併用していない側は null。
+final class LocalLlmServerApplyResult {
+  const LocalLlmServerApplyResult({
+    this.mtpDraftFileName,
+    this.mmprojFileName,
+  });
+
+  final String? mtpDraftFileName;
+  final String? mmprojFileName;
+}
 
 /// llama-server の起動・待機・終了。
 /// アプリが自動起動したプロセスのみ管理する（手動起動分は触らない）。
@@ -25,9 +37,7 @@ class LocalLlmServerLauncher {
   bool get hasOwnedProcess => _ownedPid != null || _ownedProcess != null;
 
   /// 生成AI ON なら起動／設定差分なら再起動。OFF なら所有プロセスを停止。
-  ///
-  /// 併用中の MTP 下書き係のファイル名を返す。無いときは null。
-  Future<String?> applySettings({
+  Future<LocalLlmServerApplyResult> applySettings({
     required LocalLlmConnectionSettings settings,
     required Future<bool> Function(LocalLlmConnectionSettings settings)
         isHealthy,
@@ -41,7 +51,7 @@ class LocalLlmServerLauncher {
         onStatus?.call('ローカル LLM は OFF のため llama-server を停止します');
       }
       await stopOwnedProcess();
-      return null;
+      return const LocalLlmServerApplyResult();
     }
     if (!settings.isConfigured) {
       if (hasOwnedProcess) {
@@ -49,7 +59,7 @@ class LocalLlmServerLauncher {
       }
       await stopOwnedProcess();
       onStatus?.call('GGUF モデルが未設定です。エンジン設定からモデルを追加してください');
-      return null;
+      return const LocalLlmServerApplyResult();
     }
 
     final restartRelevantChanged = previous != null &&
@@ -66,10 +76,8 @@ class LocalLlmServerLauncher {
     );
   }
 
-  /// 未起動、または起動引数（モデル／port／ctx／thinking）が違う場合に起動する。
-  ///
-  /// 併用中の MTP 下書き係のファイル名を返す。無いときは null。
-  Future<String?> ensureRunning({
+  /// 未起動、または起動引数（モデル／port／ctx／thinking／mmproj）が違う場合に起動する。
+  Future<LocalLlmServerApplyResult> ensureRunning({
     required LocalLlmConnectionSettings settings,
     required Future<bool> Function() isHealthy,
     void Function(String message)? onStatus,
@@ -81,21 +89,33 @@ class LocalLlmServerLauncher {
     final draftPath = modelPath == null
         ? null
         : await resolveMtpDraftPath(modelPath);
+    final mmprojPath = modelPath == null
+        ? null
+        : await resolveMmprojPath(modelPath, settings, onStatus: onStatus);
     final fingerprint = _LaunchFingerprint.fromSettings(
       settings,
       draftPath: draftPath,
+      mmprojPath: mmprojPath,
     );
     final draftLabel =
         draftPath == null ? null : p.basename(draftPath);
+    final mmprojLabel =
+        mmprojPath == null ? null : p.basename(mmprojPath);
+    final launched = LocalLlmServerApplyResult(
+      mtpDraftFileName: draftLabel,
+      mmprojFileName: mmprojLabel,
+    );
     final healthy = await isHealthy();
     final ownedMatches = hasOwnedProcess && _ownedFingerprint == fingerprint;
     final recordedPid = await _readPidFile();
     final recordedDraft = await _readRecordedDraftPath();
-    final recordedLaunchMatches =
-        recordedPid != null && recordedDraft == (draftPath ?? '');
+    final recordedMmproj = await _readRecordedMmprojPath();
+    final recordedLaunchMatches = recordedPid != null &&
+        recordedDraft == (draftPath ?? '') &&
+        recordedMmproj == (mmprojPath ?? '');
 
     if (!forceRestart) {
-      if (ownedMatches && healthy) return draftLabel;
+      if (ownedMatches && healthy) return launched;
       if (!hasOwnedProcess && healthy && recordedLaunchMatches) {
         // ホットリスタート等で Process 参照は消えても、pid ファイルがあれば次回の
         // 思考切替で止められるように所有を戻す。下書き係の有無が違うときは再起動する。
@@ -106,7 +126,7 @@ class LocalLlmServerLauncher {
               ? '既存の llama-server に接続します（${settings.baseUrl}）'
               : '既存の llama-server に接続します（MTP: $draftLabel）',
         );
-        return draftLabel;
+        return launched;
       }
     }
 
@@ -164,6 +184,9 @@ class LocalLlmServerLauncher {
         'MTP 下書き係を併用します（${p.basename(draftPath)}）',
       );
     }
+    if (mmprojPath != null) {
+      onStatus?.call('画像入力の mmproj を併用します（${p.basename(mmprojPath)}）');
+    }
     late final Process process;
     final stderrTail = StringBuffer();
     var processExited = false;
@@ -190,6 +213,10 @@ class LocalLlmServerLauncher {
             '--spec-draft-n-max',
             '${GemmaMtpDraft.specDraftNMax}',
           ],
+          if (mmprojPath != null) ...<String>[
+            '--mmproj',
+            mmprojPath,
+          ],
         ],
         workingDirectory: File(binary).parent.path,
         environment: {
@@ -204,7 +231,11 @@ class LocalLlmServerLauncher {
       _ownedProcess = process;
       _ownedPid = process.pid;
       _ownedFingerprint = fingerprint;
-      await _writePidFile(process.pid, draftPath: draftPath);
+      await _writePidFile(
+        process.pid,
+        draftPath: draftPath,
+        mmprojPath: mmprojPath,
+      );
       process.stdout.drain<void>().ignore();
       process.stderr
           .transform(const Utf8Decoder(allowMalformed: true))
@@ -234,7 +265,7 @@ class LocalLlmServerLauncher {
       throw StateError('llama-server の起動に失敗しました: $e');
     }
 
-    if (!waitForHealth) return draftLabel;
+    if (!waitForHealth) return launched;
 
     onStatus?.call('llama-server の準備を待っています（モデル読込）…');
     final startedPid = process.pid;
@@ -258,11 +289,14 @@ class LocalLlmServerLauncher {
       );
     }
     onStatus?.call(
-      draftLabel == null
-          ? 'llama-server の準備が完了しました（${settings.baseUrl}）'
-          : 'MTP 下書き係を併用します（$draftLabel）',
+      [
+        draftLabel == null
+            ? 'llama-server の準備が完了しました（${settings.baseUrl}）'
+            : 'MTP 下書き係を併用します（$draftLabel）',
+        if (mmprojLabel != null) '画像: $mmprojLabel',
+      ].join(' / '),
     );
-    return draftLabel;
+    return launched;
   }
 
   /// `llama-server` バイナリを探索する。
@@ -349,6 +383,59 @@ class LocalLlmServerLauncher {
     );
     if (picked == null) return null;
     return File(p.join(dir.path, picked)).absolute.path;
+  }
+
+  /// 画像入力 ON のとき、本体と同じディレクトリの mmproj を返す。無いときは null。
+  Future<String?> resolveMmprojPath(
+    String modelPath,
+    LocalLlmConnectionSettings settings, {
+    void Function(String message)? onStatus,
+  }) async {
+    if (!settings.codingImageInputEnabled) return null;
+    final dir = Directory(File(modelPath).parent.path);
+    if (!await dir.exists()) return null;
+    final names = <String>[];
+    await for (final entity in dir.list()) {
+      if (entity is! File) continue;
+      names.add(p.basename(entity.path));
+    }
+    final target = p.basename(modelPath);
+    final options = MmprojCompanion.candidates(
+      targetFileName: target,
+      siblingFileNames: names,
+    );
+    final picked = MmprojCompanion.selectFileName(
+      targetFileName: target,
+      siblingFileNames: names,
+      rememberedFileName: settings.codingMmprojFileName,
+    );
+    final reason = MmprojCompanion.unavailableReason(
+      enabled: true,
+      selectedFileName: picked,
+      candidates: options,
+    );
+    if (reason != null) onStatus?.call(reason);
+    if (picked == null) return null;
+    return File(p.join(dir.path, picked)).absolute.path;
+  }
+
+  /// 本体 GGUF と同じディレクトリにある GGUF のファイル名。
+  Future<List<String>> siblingGgufFileNames(String ggufFileName) async {
+    final name = ggufFileName.trim();
+    if (name.isEmpty) return const [];
+    for (final dirPath in await _modelSearchDirs()) {
+      final exact = File(p.join(dirPath, name));
+      if (!await exact.exists()) continue;
+      final names = <String>[];
+      await for (final entity in Directory(exact.parent.path).list()) {
+        if (entity is! File) continue;
+        final base = p.basename(entity.path);
+        if (base.toLowerCase().endsWith('.gguf')) names.add(base);
+      }
+      names.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+      return names;
+    }
+    return const [];
   }
 
   Future<List<String>> _modelSearchDirs() async {
@@ -452,10 +539,15 @@ class LocalLlmServerLauncher {
     await _clearPidFile();
   }
 
-  static Future<void> _writePidFile(int processPid, {String? draftPath}) async {
+  static Future<void> _writePidFile(
+    int processPid, {
+    String? draftPath,
+    String? mmprojPath,
+  }) async {
     try {
       final draft = (draftPath ?? '').replaceAll('\n', '');
-      await _pidFile.writeAsString('$processPid\n$draft\n');
+      final mmproj = (mmprojPath ?? '').replaceAll('\n', '');
+      await _pidFile.writeAsString('$processPid\n$draft\n$mmproj\n');
     } catch (_) {}
   }
 
@@ -481,6 +573,12 @@ class LocalLlmServerLauncher {
     return lines[1].trim();
   }
 
+  static Future<String> _readRecordedMmprojPath() async {
+    final lines = await _readPidLines();
+    if (lines.length < 3) return '';
+    return lines[2].trim();
+  }
+
   static Future<void> _clearPidFile() async {
     for (final file in [_pidFile]) {
       try {
@@ -497,11 +595,13 @@ final class _LaunchFingerprint {
     required this.contextSize,
     required this.thinkingEnabled,
     required this.draftPath,
+    required this.mmprojPath,
   });
 
   factory _LaunchFingerprint.fromSettings(
     LocalLlmConnectionSettings s, {
     String? draftPath,
+    String? mmprojPath,
   }) {
     final modelKey = s.usesCustomModel
         ? 'custom:${s.customGgufFileName}'
@@ -512,6 +612,7 @@ final class _LaunchFingerprint {
       contextSize: s.contextSize,
       thinkingEnabled: s.thinkingEnabled,
       draftPath: draftPath ?? '',
+      mmprojPath: mmprojPath ?? '',
     );
   }
 
@@ -520,6 +621,7 @@ final class _LaunchFingerprint {
   final int contextSize;
   final bool thinkingEnabled;
   final String draftPath;
+  final String mmprojPath;
 
   @override
   bool operator ==(Object other) {
@@ -528,10 +630,17 @@ final class _LaunchFingerprint {
         other.modelKey == modelKey &&
         other.contextSize == contextSize &&
         other.thinkingEnabled == thinkingEnabled &&
-        other.draftPath == draftPath;
+        other.draftPath == draftPath &&
+        other.mmprojPath == mmprojPath;
   }
 
   @override
-  int get hashCode =>
-      Object.hash(port, modelKey, contextSize, thinkingEnabled, draftPath);
+  int get hashCode => Object.hash(
+        port,
+        modelKey,
+        contextSize,
+        thinkingEnabled,
+        draftPath,
+        mmprojPath,
+      );
 }

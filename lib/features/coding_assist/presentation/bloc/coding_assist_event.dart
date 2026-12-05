@@ -336,6 +336,23 @@ final class CodingAssistFolderStructureRemoved extends CodingAssistEvent {
   List<Object?> get props => [relativePath];
 }
 
+/// 送信前に画像を足す。画素は送る直前まで読まない。
+final class CodingAssistImagesAttached extends CodingAssistEvent {
+  const CodingAssistImagesAttached(this.paths);
+  final List<String> paths;
+
+  @override
+  List<Object?> get props => [paths];
+}
+
+final class CodingAssistImageRemoved extends CodingAssistEvent {
+  const CodingAssistImageRemoved(this.path);
+  final String path;
+
+  @override
+  List<Object?> get props => [path];
+}
+
 /// 開いているファイルを送信前取り込み（下書きには書かない）。
 final class CodingAssistOpenFilesAttached extends CodingAssistEvent {
   const CodingAssistOpenFilesAttached(this.files);

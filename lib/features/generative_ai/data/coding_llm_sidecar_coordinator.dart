@@ -144,13 +144,14 @@ class CodingLlmSidecarCoordinator {
       }
       return CodingLlmSidecarApplyResult(
         llamaDraft: null,
+        llamaMmproj: null,
         llamaReady: false,
         error: error,
       );
     }
 
     try {
-      final draft = await _localLlmServerLauncher.applySettings(
+      final launched = await _localLlmServerLauncher.applySettings(
         settings: settings.localLlm.forServer(),
         previous: previousLocalLlm?.forServer(),
         isHealthy: _localLlmClient.isReachable,
@@ -159,13 +160,15 @@ class CodingLlmSidecarCoordinator {
         waitForHealth: waitForHealth,
       );
       return CodingLlmSidecarApplyResult(
-        llamaDraft: draft,
+        llamaDraft: launched.mtpDraftFileName,
+        llamaMmproj: launched.mmprojFileName,
         llamaReady: true,
         error: error,
       );
     } catch (e) {
       return CodingLlmSidecarApplyResult(
         llamaDraft: null,
+        llamaMmproj: null,
         llamaReady: false,
         error: error == null ? 'llama-server の起動に失敗: $e' : '$error / llama: $e',
       );
@@ -176,6 +179,7 @@ class CodingLlmSidecarCoordinator {
 final class CodingLlmSidecarApplyResult {
   const CodingLlmSidecarApplyResult({
     this.llamaDraft,
+    this.llamaMmproj,
     this.llamaReady = false,
     this.strataContextSize,
     this.strataReady = false,
@@ -183,6 +187,7 @@ final class CodingLlmSidecarApplyResult {
   });
 
   final String? llamaDraft;
+  final String? llamaMmproj;
   final bool llamaReady;
   final int? strataContextSize;
   final bool strataReady;

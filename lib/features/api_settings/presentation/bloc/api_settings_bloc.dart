@@ -202,6 +202,8 @@ class ApiSettingsBloc extends Bloc<ApiSettingsEvent, ApiSettingsState> {
       id: event.model.id,
       label: event.model.label,
       ggufFileName: event.model.ggufFileName,
+      imageInputEnabled: event.model.imageInputEnabled,
+      mmprojFileName: event.model.mmprojFileName,
     );
     final modelPath =
         await _localLlmServerLauncher.resolveModelPathForSettings(
@@ -652,15 +654,19 @@ class ApiSettingsBloc extends Bloc<ApiSettingsEvent, ApiSettingsState> {
       );
     } else if (!toSave.localLlm.enabled) {
       messages.add('llama-server: OFF（Strata 停止）');
-    } else if (sidecar.llamaDraft == null) {
+    } else if (sidecar.llamaDraft == null && sidecar.llamaMmproj == null) {
       messages.add(
         sidecar.llamaReady
             ? 'llama-server: ${toSave.localLlm.baseUrl}（Strata 停止）'
             : 'llama-server: 起動失敗',
       );
     } else {
+      final extras = [
+        if (sidecar.llamaDraft != null) 'MTP ${sidecar.llamaDraft}',
+        if (sidecar.llamaMmproj != null) '画像 ${sidecar.llamaMmproj}',
+      ].join('・');
       messages.add(
-        'llama-server: ${toSave.localLlm.baseUrl}（MTP ${sidecar.llamaDraft}・Strata 停止）',
+        'llama-server: ${toSave.localLlm.baseUrl}（$extras・Strata 停止）',
       );
     }
     if (sidecar.error != null) {

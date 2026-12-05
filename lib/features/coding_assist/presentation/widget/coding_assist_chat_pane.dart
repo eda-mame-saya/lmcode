@@ -90,6 +90,23 @@ class _ChatPane extends StatelessWidget {
     context.read<CodingAssistBloc>().add(const CodingAssistSendRequested());
   }
 
+  Future<void> _attachImages(BuildContext context) async {
+    final picked = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: codingImageExtensions.toList(),
+      allowMultiple: true,
+      withData: false,
+      dialogTitle: '画像を添付',
+    );
+    if (picked == null || !context.mounted) return;
+    final paths = [
+      for (final file in picked.files)
+        if (file.path != null && file.path!.isNotEmpty) file.path!,
+    ];
+    if (paths.isEmpty) return;
+    context.read<CodingAssistBloc>().add(CodingAssistImagesAttached(paths));
+  }
+
   Future<void> _copyDebugExchange(
     BuildContext context,
     CodingAssistState state,
@@ -415,6 +432,32 @@ class _ChatPane extends StatelessWidget {
                           ],
                         ),
                       ),
+                    if (state.pendingImagePaths.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Wrap(
+                          spacing: 4,
+                          runSpacing: 4,
+                          children: [
+                            for (final path in state.pendingImagePaths)
+                              InputChip(
+                                avatar: const Icon(Icons.image_outlined, size: 16),
+                                label: Text(
+                                  p.basename(path),
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                                visualDensity: VisualDensity.compact,
+                                materialTapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                                onDeleted: canAct
+                                    ? () => context.read<CodingAssistBloc>().add(
+                                        CodingAssistImageRemoved(path),
+                                      )
+                                    : null,
+                              ),
+                          ],
+                        ),
+                      ),
                     CodingDraftPromptField(
                       controller: draftController,
                       enabled: canAct,
@@ -435,7 +478,20 @@ class _ChatPane extends StatelessWidget {
                     const SizedBox(height: 6),
                     Align(
                       alignment: Alignment.centerLeft,
-                      child: _AgentPromptActionsRow(
+                      child: Row(
+                        children: [
+                          IconButton(
+                            tooltip: state.canAttachImages
+                                ? '画像を添付（$codingMaxAttachedImages枚まで）'
+                                : '画像入力がオフです。モデル追加画面でオンにします',
+                            onPressed: canAct && state.canAttachImages
+                                ? () => _attachImages(context)
+                                : null,
+                            icon: const Icon(Icons.image_outlined, size: 18),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          Expanded(
+                            child: _AgentPromptActionsRow(
                         enabled: canAct,
                         selectionEnabled: hasEditorSelection,
                         taskEvaluateEnabled:
@@ -473,6 +529,9 @@ class _ChatPane extends StatelessWidget {
                             CodingAssistPromptFavoriteToggled(action),
                           );
                         },
+                      ),
+                            ),
+                        ],
                       ),
                     ),
                     if (state.appliedPromptActions.isNotEmpty) ...[
@@ -1043,6 +1102,7 @@ IconData _historyChipIcon(CodingHistoryChipKind kind) {
     CodingHistoryChipKind.selection => Icons.short_text,
     CodingHistoryChipKind.folder => Icons.account_tree_outlined,
     CodingHistoryChipKind.screenDesign => Icons.web_asset_outlined,
+    CodingHistoryChipKind.image => Icons.image_outlined,
   };
 }
 

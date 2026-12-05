@@ -4,7 +4,7 @@ import '../coding_prompt_action.dart';
 enum CodingMessageRole { user, assistant, tool, system }
 
 /// 送信済みユーザー発言に残す添付の表示用ラベル。本文は持たない。
-enum CodingHistoryChipKind { file, selection, folder, screenDesign }
+enum CodingHistoryChipKind { file, selection, folder, screenDesign, image }
 
 final class CodingHistoryChip {
   const CodingHistoryChip({required this.kind, required this.label, this.path});
@@ -73,6 +73,7 @@ final class CodingChatMessage {
     this.fixedPrompts = const [],
     this.requestText,
     this.historyChips = const [],
+    this.imagePaths = const [],
   });
 
   final CodingMessageRole role;
@@ -94,6 +95,9 @@ final class CodingChatMessage {
   /// この送信の添付表示。ファイル本文は [content] にだけ置く。
   final List<CodingHistoryChip> historyChips;
 
+  /// この送信に付けた画像の絶対パス。画素は API 送信時に読む。
+  final List<String> imagePaths;
+
   /// API に載せる本文。
   String get contentForLlm =>
       (llmContent != null && llmContent!.trim().isNotEmpty)
@@ -112,6 +116,7 @@ final class CodingChatMessage {
       'requestText': requestText,
     if (historyChips.isNotEmpty)
       'historyChips': [for (final chip in historyChips) chip.toJson()],
+    if (imagePaths.isNotEmpty) 'imagePaths': imagePaths,
   };
 
   factory CodingChatMessage.fromJson(Map<String, dynamic> json) {
@@ -133,7 +138,19 @@ final class CodingChatMessage {
           ? request
           : null,
       historyChips: _historyChipsFromJson(json['historyChips']),
+      imagePaths: _imagePathsFromJson(json['imagePaths']),
     );
+  }
+
+  static List<String> _imagePathsFromJson(Object? raw) {
+    if (raw is! List) return const [];
+    final out = <String>[];
+    for (final item in raw) {
+      final path = '$item'.trim();
+      if (path.isEmpty || out.contains(path)) continue;
+      out.add(path);
+    }
+    return List<String>.unmodifiable(out);
   }
 
   static List<CodingHistoryChip> _historyChipsFromJson(Object? raw) {
