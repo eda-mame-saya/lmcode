@@ -17,6 +17,9 @@ class CodingSymbolGateway implements CodingSymbolIndex {
   final CodingDartLspController dart;
   final CodingSwiftLspController swift;
 
+  /// 複数フォルダのワークスペースパスを絶対パスにする。未設定なら言語サーバのルートに繋ぐ。
+  String? Function(String workspacePath)? resolveAbsolute;
+
   CodingHarnessSettings harness = CodingHarnessSettings.defaults;
 
   @override
@@ -150,7 +153,9 @@ class CodingSymbolGateway implements CodingSymbolIndex {
       final outline = await _call(
         () => index.fileOutline(
           relativePath: file.relativePath,
-          absolutePath: p.normalize(p.join(root, file.relativePath)),
+          absolutePath:
+              resolveAbsolute?.call(file.relativePath) ??
+              p.normalize(p.join(root, file.relativePath)),
           bufferText: file.content,
           maxEntries: harness.maxOutlineEntries,
           maxLineChars: harness.maxSymbolLineChars,
@@ -177,7 +182,9 @@ class CodingSymbolGateway implements CodingSymbolIndex {
     if (index == null) return _offMessage(relativePath);
     final root = _rootFor(relativePath);
     if (root == null) return _offMessage(relativePath);
-    final abs = p.normalize(p.join(root, relativePath));
+    final abs =
+        resolveAbsolute?.call(relativePath) ??
+        p.normalize(p.join(root, relativePath));
     return _call(() => run(index, abs));
   }
 

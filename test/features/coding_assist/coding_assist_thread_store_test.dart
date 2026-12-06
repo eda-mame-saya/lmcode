@@ -130,7 +130,10 @@ void main() {
       await File('${temp.path}/coding_assist/threads/blank-b.json').exists(),
       isFalse,
     );
-    expect(await store.listRecentWorkspaces(), ['/ws']);
+    expect(
+      (await store.listRecentWorkspaces()).map((e) => e.anchor).toList(),
+      ['/ws'],
+    );
 
     final second = await store.listSummaries();
     expect(second.map((s) => s.id).toList(), ['real', 'titled-new']);

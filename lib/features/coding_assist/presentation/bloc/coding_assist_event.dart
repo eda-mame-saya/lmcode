@@ -37,6 +37,37 @@ final class CodingAssistOpenWorkspaceRequested extends CodingAssistEvent {
   List<Object?> get props => [rootPath, forceKind];
 }
 
+/// 最近開いた複数フォルダを、先頭をアンカーにして開き直す。
+final class CodingAssistOpenWorkspaceSetRequested extends CodingAssistEvent {
+  const CodingAssistOpenWorkspaceSetRequested(this.roots);
+
+  final List<String> roots;
+
+  @override
+  List<Object?> get props => [roots];
+}
+
+/// 開いているワークスペースへフォルダを足す。アンカーと会話は維持する。
+final class CodingAssistAddWorkspaceFolderRequested extends CodingAssistEvent {
+  const CodingAssistAddWorkspaceFolderRequested(this.rootPath);
+
+  final String rootPath;
+
+  @override
+  List<Object?> get props => [rootPath];
+}
+
+/// ワークスペースからフォルダを外す。ディスクは消さない。
+final class CodingAssistRemoveWorkspaceFolderRequested
+    extends CodingAssistEvent {
+  const CodingAssistRemoveWorkspaceFolderRequested(this.rootPath);
+
+  final String rootPath;
+
+  @override
+  List<Object?> get props => [rootPath];
+}
+
 final class CodingAssistOpenFileRequested extends CodingAssistEvent {
   const CodingAssistOpenFileRequested(
     this.relativePath, {

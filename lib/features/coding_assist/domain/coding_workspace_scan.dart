@@ -31,6 +31,8 @@ abstract final class CodingWorkspaceScan {
     '.cache',
     '.parcel-cache',
     '.vercel',
+    // PlatformIO
+    '.pio',
     // Android / NDK
     '.cxx',
     '.externalNativeBuild',
@@ -171,6 +173,7 @@ abstract final class CodingWorkspaceScan {
     'build.gradle',
     'build.gradle.kts',
     'gradle.properties',
+    'platformio.ini',
     'AndroidManifest.xml',
     'proguard-rules.pro',
   };
@@ -185,6 +188,7 @@ abstract final class CodingWorkspaceScan {
     'App',
     'Tests',
     'src',
+    'include',
     'app',
     'pages',
     'components',

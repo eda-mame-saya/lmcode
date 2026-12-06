@@ -149,7 +149,7 @@ class _NovelKeywordNodeTileState extends State<_NovelKeywordNodeTile> {
   void initState() {
     super.initState();
     // 上位見出しは既定で開く
-    _expanded = widget.node.level <= 2;
+    _expanded = widget.node.level <= 1;
   }
 
   @override

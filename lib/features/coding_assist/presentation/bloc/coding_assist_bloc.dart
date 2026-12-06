@@ -72,6 +72,7 @@ import '../../domain/coding_user_history_view.dart';
 import '../../domain/coding_novel_keywords.dart';
 import '../../domain/coding_workspace_kind.dart';
 import '../../domain/coding_workspace_scan.dart';
+import '../../domain/coding_workspace_session.dart';
 import '../../domain/entities/coding_assist_entities.dart';
 import '../../domain/repositories/coding_assist_repository.dart';
 import '../prompt/coding_assist_prompts.dart';
@@ -102,6 +103,9 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
        super(const CodingAssistState()) {
     on<CodingAssistStarted>(_onStarted);
     on<CodingAssistOpenWorkspaceRequested>(_onOpenWorkspace);
+    on<CodingAssistOpenWorkspaceSetRequested>(_onOpenWorkspaceSet);
+    on<CodingAssistAddWorkspaceFolderRequested>(_onAddWorkspaceFolder);
+    on<CodingAssistRemoveWorkspaceFolderRequested>(_onRemoveWorkspaceFolder);
     on<CodingAssistOpenFileRequested>(_onOpenFile);
     on<CodingAssistRevealLineConsumed>(_onRevealLineConsumed);
     on<CodingAssistRevealInTreeRequested>(_onRevealInTree);
@@ -571,15 +575,26 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         ..writeln()
         ..writeln('プロファイル: ${CodingWorkspaceKindDetect.displayLabel(kind)}')
         ..writeln('ワークスペース: $root');
-      final treeHint = resolved?.treeText ?? '';
+      final folders = state.workspaceFolders;
+      if (folders.length > 1) {
+        buf.writeln(
+          'フォルダは複数ある。パスは「表示名/フォルダ内の相対パス」。'
+          'ベースの配置規則は、ベースと同じ種別のフォルダに使う。'
+          '別種のフォルダは list_dir で見た並びにする。',
+        );
+        for (var i = 0; i < folders.length; i++) {
+          final folder = folders[i];
+          final role = i == 0 ? 'ベース' : '追加';
+          buf.writeln(
+            '- ${folder.label}（${CodingWorkspaceKindDetect.displayLabel(folder.kind)}・$role） ${folder.rootPath}',
+          );
+        }
+      }
+      final treeHint = _treeHintForPrompt(resolved, limits.systemTreeChars);
       if (treeHint.isNotEmpty) {
         buf
           ..writeln('ファイル樹（要約）:')
-          ..writeln(
-            treeHint.length > limits.systemTreeChars
-                ? '${treeHint.substring(0, limits.systemTreeChars)}\n…'
-                : treeHint,
-          );
+          ..writeln(treeHint);
       }
       if (_symbolMap.isNotEmpty) {
         buf
@@ -588,6 +603,54 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       }
     }
     return buf.toString();
+  }
+
+  String _treeHintForPrompt(CodingWorkspaceIndex? anchor, int maxChars) {
+    final folders = state.workspaceFolders;
+    if (folders.length <= 1) {
+      final tree = anchor?.treeText ?? '';
+      if (tree.length <= maxChars) return tree;
+      return '${tree.substring(0, maxChars)}\n…';
+    }
+    final buf = StringBuffer();
+    var remainChars = maxChars;
+    var remainLines = state.harness.maxTreeLines;
+    for (var i = 0; i < folders.length; i++) {
+      if (remainChars <= 0 || remainLines <= 0) break;
+      final folder = folders[i];
+      final header =
+          '【${folder.label}・${CodingWorkspaceKindDetect.displayLabel(folder.kind)}'
+          '${i == 0 ? '・ベース' : ''}】\n';
+      final body = _clipTreeLines(folder.index.treeText, remainLines);
+      final piece = '$header$body\n';
+      if (piece.length <= remainChars) {
+        buf.write(piece);
+        remainChars -= piece.length;
+        remainLines -= _treeLineCount(body);
+        continue;
+      }
+      if (i == 0) {
+        final room = remainChars.clamp(0, piece.length);
+        buf.write(piece.substring(0, room));
+        buf.write('\n…');
+      }
+      break;
+    }
+    return buf.toString().trimRight();
+  }
+
+  static int _treeLineCount(String tree) {
+    if (tree.isEmpty) return 0;
+    final lines = tree.split('\n');
+    if (lines.last.isEmpty) return lines.length - 1;
+    return lines.length;
+  }
+
+  static String _clipTreeLines(String tree, int maxLines) {
+    if (maxLines <= 0 || tree.isEmpty) return '';
+    if (_treeLineCount(tree) <= maxLines) return tree;
+    final lines = tree.split('\n');
+    return '${lines.take(maxLines).join('\n')}\n…';
   }
 
   int _estimateUsedTokens({
@@ -825,7 +888,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     var strata = const StrataConnectionSettings();
     var codingBackend = CodingLlmBackend.llamaCpp;
     int? strataCtx;
-    var recent = <String>[];
+    var recent = <CodingRecentWorkspace>[];
     final uiFonts = _uiSettingsLocalDataSource.loadFontSizes();
     var harness = _uiSettingsLocalDataSource.loadHarness();
     final patternSelection = _uiSettingsLocalDataSource.loadPatternSelection();
@@ -960,8 +1023,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         : [
             if (mtpDraft != null) 'MTP 下書き係を併用します（$mtpDraft）',
             if (loadedMmproj != null) '画像入力: $loadedMmproj',
-            if (mtpDraft == null && loadedMmproj == null)
-              'コーディング用モデル準備完了',
+            if (mtpDraft == null && loadedMmproj == null) 'コーディング用モデル準備完了',
           ].join(' / ');
 
     emit(
@@ -1088,11 +1150,41 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     if (CodingFolderExpansion.same(state.folderExpansion, merged)) return;
     emit(state.copyWith(folderExpansion: merged));
     try {
-      await _repository.saveFolderExpansion(root, merged);
+      if (state.workspaceFolders.length > 1) {
+        await _saveSplitExpansion(merged);
+      } else {
+        await _repository.saveFolderExpansion(root, merged);
+      }
     } catch (e) {
       if (!emit.isDone) {
         emit(state.copyWith(errorMessage: 'フォルダの展開状態の保存に失敗: $e'));
       }
+    }
+  }
+
+  Future<void> _saveSplitExpansion(Map<String, bool> merged) async {
+    final labels = [for (final folder in state.workspaceFolders) folder.label];
+    for (final folder in state.workspaceFolders) {
+      final inner = <String, bool>{};
+      for (final entry in merged.entries) {
+        if (CodingWorkspaceSession.owningLabel(labels, entry.key) !=
+            folder.label) {
+          continue;
+        }
+        final stripped = CodingWorkspaceSession.removePrefix(
+          folder.label,
+          entry.key,
+        );
+        if (stripped.isEmpty) continue;
+        inner[stripped] = entry.value;
+      }
+      final existing = await _repository.loadFolderExpansion(folder.rootPath);
+      final next = CodingFolderExpansion.merge(
+        remembered: existing,
+        visible: inner,
+      );
+      if (CodingFolderExpansion.same(existing, next)) continue;
+      await _repository.saveFolderExpansion(folder.rootPath, next);
     }
   }
 
@@ -1104,7 +1196,11 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
   }) async {
     if (next == null || identical(next, previous)) return;
     try {
-      await _repository.saveFolderExpansion(workspaceRoot, next);
+      if (state.workspaceFolders.length > 1) {
+        await _saveSplitExpansion(next);
+      } else {
+        await _repository.saveFolderExpansion(workspaceRoot, next);
+      }
     } catch (e) {
       if (!emit.isDone) {
         emit(state.copyWith(errorMessage: 'フォルダの展開状態の保存に失敗: $e'));
@@ -1447,8 +1543,14 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         root,
         forceKind: CodingWorkspaceKind.novel,
       );
-      // 開いているタブがあるときはタブ本文をディスクと揃える
-      final path = CodingNovelKeywords.relativePath;
+      final folders = state.workspaceFolders;
+      final path = folders.length > 1
+          ? CodingWorkspaceSession.qualify(
+              folders,
+              folders.first,
+              CodingNovelKeywords.relativePath,
+            )
+          : CodingNovelKeywords.relativePath;
       final tabs = [
         for (final tab in state.openTabs)
           if (tab.relativePath == path)
@@ -1456,10 +1558,10 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
           else
             tab,
       ];
+      final withIndex = _withFolderIndex(state, root, index);
       emit(
-        state.copyWith(
+        withIndex.copyWith(
           novelKeywordsContent: text,
-          index: index,
           openTabs: tabs,
           bumpEditorBufferEpoch: tabs.any((t) => t.relativePath == path),
           clearError: true,
@@ -1524,40 +1626,94 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     CodingAssistOpenWorkspaceRequested event,
     Emitter<CodingAssistState> emit,
   ) async {
-    final root = event.rootPath.trim();
-    if (root.isEmpty) return;
+    await _openRoots(emit, [event.rootPath], forceKind: event.forceKind);
+  }
+
+  Future<void> _onOpenWorkspaceSet(
+    CodingAssistOpenWorkspaceSetRequested event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    await _openRoots(emit, event.roots);
+  }
+
+  Future<void> _openRoots(
+    Emitter<CodingAssistState> emit,
+    List<String> rawRoots, {
+    CodingWorkspaceKind? forceKind,
+  }) async {
+    final roots = <String>[];
+    for (final raw in rawRoots) {
+      final path = raw.trim();
+      if (path.isEmpty) continue;
+      if (roots.any(
+        (have) =>
+            CodingWorkspaceSession.compareKey(have) ==
+            CodingWorkspaceSession.compareKey(path),
+      )) {
+        continue;
+      }
+      roots.add(path);
+      if (roots.length >= CodingWorkspaceSession.maxFolders) break;
+    }
+    if (roots.isEmpty) return;
     _resetFlutterVerifyCycle();
     emit(state.copyWith(workspaceStatusMessage: '索引を作成中…', clearError: true));
     try {
-      if (event.forceKind == CodingWorkspaceKind.novel) {
-        await CodingWorkspaceKindDetect.ensureNovelMarker(root);
-      }
-      var index = await _scanWorkspace(root, forceKind: event.forceKind);
-      String? novelKeywords;
-      if (index.kind == CodingWorkspaceKind.novel) {
-        novelKeywords = await CodingNovelKeywords.ensureFile(root);
-        // 新規作成した keywords.md を索引に載せる
-        index = await _scanWorkspace(
-          root,
-          forceKind: CodingWorkspaceKind.novel,
+      final scanned = <CodingWorkspaceFolder>[];
+      for (var i = 0; i < roots.length; i++) {
+        final root = roots[i];
+        final kind = i == 0 ? forceKind : null;
+        if (kind == CodingWorkspaceKind.novel) {
+          await CodingWorkspaceKindDetect.ensureNovelMarker(root);
+        }
+        var index = await _scanWorkspace(root, forceKind: kind);
+        if (i == 0 && index.kind == CodingWorkspaceKind.novel) {
+          await CodingNovelKeywords.ensureFile(root);
+          index = await _scanWorkspace(
+            root,
+            forceKind: CodingWorkspaceKind.novel,
+          );
+        }
+        final branch = await CodingGit.currentBranch(root);
+        scanned.add(
+          CodingWorkspaceFolder(
+            rootPath: root,
+            label: p.basename(root),
+            index: index,
+            gitBranch: branch,
+          ),
         );
       }
-      final branch = await CodingGit.currentBranch(root);
-      await _repository.rememberWorkspace(root);
+      final folders = CodingWorkspaceSession.assignLabels(scanned);
+      final anchor = folders.first;
+      final index = anchor.index;
+      String? novelKeywords;
+      if (index.kind == CodingWorkspaceKind.novel) {
+        novelKeywords = await CodingNovelKeywords.ensureFile(anchor.rootPath);
+      }
+      await _repository.rememberWorkspaceRoots([
+        for (final folder in folders) folder.rootPath,
+      ]);
       final recent = await _repository.listRecentWorkspaces();
-      final folderExpansion = await _repository.loadFolderExpansion(root);
+      final folderExpansion = await _loadFolderExpansion(folders);
       final thread = CodingThread(
         id: const Uuid().v4(),
         title: CodingThread.placeholderTitle,
-        workspaceRootPath: root,
+        workspaceRootPath: anchor.rootPath,
+        workspaceRoots: [for (final folder in folders) folder.rootPath],
         messages: const [],
         updatedAt: DateTime.now(),
       );
+      final fileCount = folders.fold<int>(
+        0,
+        (sum, folder) => sum + folder.index.relativeFiles.length,
+      );
       emit(
         state.copyWith(
-          workspaceRoot: root,
-          gitBranch: branch,
-          clearGitBranch: branch == null,
+          workspaceRoot: anchor.rootPath,
+          workspaceFolders: folders,
+          gitBranch: anchor.gitBranch,
+          clearGitBranch: anchor.gitBranch == null,
           index: index,
           openTabs: const [],
           clearActiveTab: true,
@@ -1580,20 +1736,23 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
           usedTokens: _estimateUsedTokens(
             messages: const [],
             draft: state.draft,
-            workspaceRoot: root,
+            workspaceRoot: anchor.rootPath,
             index: index,
             clearAttached: true,
             clearAttachedOpenFiles: true,
             clearAttachedFolderStructures: true,
           ),
-          workspaceStatusMessage:
-              '${index.rootLabel}・'
-              '${CodingWorkspaceKindDetect.displayLabel(index.kind)}'
-              '（${index.relativeFiles.length} files）',
+          workspaceStatusMessage: folders.length == 1
+              ? '${index.rootLabel}・'
+                    '${CodingWorkspaceKindDetect.displayLabel(index.kind)}'
+                    '（${index.relativeFiles.length} files）'
+              : '${anchor.label}・'
+                    '${CodingWorkspaceKindDetect.displayLabel(index.kind)}'
+                    ' ほか ${folders.length - 1} フォルダ'
+                    '（$fileCount files）',
         ),
       );
       await _repository.saveThread(thread);
-      // 運用パターン: ワークスペースの系統（小説＝文章）が変わったら展開し直す（14 DR-15）。
       final patternSystem = CodingPatternProfiles.systemFor(index.kind);
       if (patternSystem != state.appliedPatternSystem) {
         await _applyPatternProfile(
@@ -1607,13 +1766,520 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     }
   }
 
+  Future<void> _onAddWorkspaceFolder(
+    CodingAssistAddWorkspaceFolderRequested event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    final candidate = event.rootPath.trim();
+    if (candidate.isEmpty) return;
+    if (state.workspaceRoot == null || state.workspaceFolders.isEmpty) {
+      await _openRoots(emit, [candidate]);
+      return;
+    }
+    final reason = CodingWorkspaceSession.rejection(
+      existing: state.workspaceFolders,
+      candidate: candidate,
+    );
+    if (reason != null) {
+      emit(state.copyWith(workspaceStatusMessage: reason, clearError: true));
+      return;
+    }
+    emit(state.copyWith(workspaceStatusMessage: '索引を作成中…', clearError: true));
+    try {
+      final index = await _scanWorkspace(candidate);
+      final branch = await CodingGit.currentBranch(candidate);
+      final used = state.workspaceFolders.map((f) => f.label).toSet();
+      final label = CodingWorkspaceSession.labelFor(candidate, used);
+      final added = CodingWorkspaceFolder(
+        rootPath: candidate,
+        label: label,
+        index: index,
+        gitBranch: branch,
+      );
+      final before = state.workspaceFolders;
+      final folders = [...before, added];
+      final becameMulti = before.length == 1;
+      final anchorLabel = folders.first.label;
+      final expansion = await _expansionForAddedFolder(
+        folders: folders,
+        added: added,
+        becameMulti: becameMulti,
+      );
+      final thread = state.thread?.copyWith(
+        workspaceRoots: [for (final folder in folders) folder.rootPath],
+      );
+      if (thread != null && thread.persists) {
+        await _repository.saveThread(thread);
+      }
+      await _repository.rememberWorkspaceRoots([
+        for (final folder in folders) folder.rootPath,
+      ]);
+      final recent = await _repository.listRecentWorkspaces();
+      final baseLabel = CodingWorkspaceKindDetect.displayLabel(
+        folders.first.kind,
+      );
+      final addedLabel = CodingWorkspaceKindDetect.displayLabel(added.kind);
+      final status = added.kind == folders.first.kind
+          ? '追加: ${added.label}（$addedLabel）'
+          : '追加: ${added.label}（$addedLabel）。ベース機能は $baseLabel のままです';
+      emit(
+        state.copyWith(
+          workspaceFolders: folders,
+          thread: thread,
+          recentWorkspaces: recent,
+          folderExpansion: expansion,
+          clearFolderExpansion: expansion == null,
+          openTabs: becameMulti
+              ? [
+                  for (final tab in state.openTabs)
+                    tab.copyWith(
+                      relativePath: CodingWorkspaceSession.addPrefix(
+                        anchorLabel,
+                        tab.relativePath,
+                      ),
+                    ),
+                ]
+              : state.openTabs,
+          activeTabPath: becameMulti && state.activeTabPath != null
+              ? CodingWorkspaceSession.addPrefix(
+                  anchorLabel,
+                  state.activeTabPath!,
+                )
+              : state.activeTabPath,
+          pendingPatches: becameMulti
+              ? [
+                  for (final patch in state.pendingPatches)
+                    patch.copyWith(
+                      relativePath: CodingWorkspaceSession.addPrefix(
+                        anchorLabel,
+                        patch.relativePath,
+                      ),
+                    ),
+                ]
+              : state.pendingPatches,
+          attachedSelection: becameMulti && state.attachedSelection != null
+              ? CodingAttachedSelection(
+                  relativePath: CodingWorkspaceSession.addPrefix(
+                    anchorLabel,
+                    state.attachedSelection!.relativePath,
+                  ),
+                  startLine: state.attachedSelection!.startLine,
+                  endLine: state.attachedSelection!.endLine,
+                  selectedText: state.attachedSelection!.selectedText,
+                )
+              : state.attachedSelection,
+          attachedOpenFiles: becameMulti
+              ? [
+                  for (final file in state.attachedOpenFiles)
+                    CodingAttachedOpenFile(
+                      relativePath: CodingWorkspaceSession.addPrefix(
+                        anchorLabel,
+                        file.relativePath,
+                      ),
+                      content: file.content,
+                    ),
+                ]
+              : state.attachedOpenFiles,
+          attachedFolderStructures: becameMulti
+              ? [
+                  for (final item in state.attachedFolderStructures)
+                    CodingAttachedFolderStructure(
+                      relativePath: CodingWorkspaceSession.addPrefix(
+                        anchorLabel,
+                        item.relativePath,
+                      ),
+                      block: item.block,
+                    ),
+                ]
+              : state.attachedFolderStructures,
+          treeRevealPath: becameMulti && (state.treeRevealPath ?? '').isNotEmpty
+              ? CodingWorkspaceSession.addPrefix(
+                  anchorLabel,
+                  state.treeRevealPath!,
+                )
+              : state.treeRevealPath,
+          workspaceStatusMessage: status,
+          clearError: true,
+        ),
+      );
+    } catch (e) {
+      emit(state.copyWith(errorMessage: '$e', clearWorkspaceStatus: true));
+    }
+  }
+
+  Future<void> _onRemoveWorkspaceFolder(
+    CodingAssistRemoveWorkspaceFolderRequested event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    final target = event.rootPath.trim();
+    if (target.isEmpty) return;
+    final folders = state.workspaceFolders;
+    final index = folders.indexWhere(
+      (folder) =>
+          CodingWorkspaceSession.compareKey(folder.rootPath) ==
+          CodingWorkspaceSession.compareKey(target),
+    );
+    if (index < 0) return;
+    final removed = folders[index];
+    final rest = [...folders]..removeAt(index);
+    if (rest.isEmpty) {
+      _resetFlutterVerifyCycle();
+      emit(
+        state.copyWith(
+          clearWorkspace: true,
+          clearIndex: true,
+          clearGitBranch: true,
+          clearThread: true,
+          openTabs: const [],
+          clearActiveTab: true,
+          pendingPatches: const [],
+          screenDesignCards: const [],
+          clearScreenDesignQuestion: true,
+          clearFolderExpansion: true,
+          clearAttachedSelection: true,
+          clearAttachedOpenFiles: true,
+          clearAttachedFolderStructures: true,
+          clearPendingImages: true,
+          clearAppliedPromptActions: true,
+          workspaceStatusMessage: 'ワークスペースを閉じました',
+          clearError: true,
+        ),
+      );
+      return;
+    }
+    final anchorChanged = index == 0;
+    String? remap(String path) => _remapWorkspacePathAfterRemoval(
+      path: path,
+      removed: removed,
+      before: folders,
+      rest: rest,
+    );
+    final keptTabs = <CodingOpenTab>[
+      for (final tab in state.openTabs)
+        if (remap(tab.relativePath) case final next?)
+          tab.copyWith(relativePath: next),
+    ];
+    String? active = state.activeTabPath == null
+        ? null
+        : remap(state.activeTabPath!);
+    if (state.activeTabPath != null && active == null) {
+      active = keptTabs.isEmpty ? null : keptTabs.last.relativePath;
+    }
+    final keptPatches = <CodingProposedPatch>[
+      for (final patch in state.pendingPatches)
+        if (remap(patch.relativePath) case final next?)
+          patch.copyWith(relativePath: next),
+    ];
+    final keptOpenFiles = <CodingAttachedOpenFile>[
+      for (final file in state.attachedOpenFiles)
+        if (remap(file.relativePath) case final next?)
+          CodingAttachedOpenFile(relativePath: next, content: file.content),
+    ];
+    final keptStructures = <CodingAttachedFolderStructure>[
+      for (final item in state.attachedFolderStructures)
+        if (remap(item.relativePath) case final next?)
+          CodingAttachedFolderStructure(relativePath: next, block: item.block),
+    ];
+    final previousSelection = state.attachedSelection;
+    final selectionPath = previousSelection == null
+        ? null
+        : remap(previousSelection.relativePath);
+    final keptSelection = previousSelection == null || selectionPath == null
+        ? null
+        : CodingAttachedSelection(
+            relativePath: selectionPath,
+            startLine: previousSelection.startLine,
+            endLine: previousSelection.endLine,
+            selectedText: previousSelection.selectedText,
+          );
+    final reveal = state.treeRevealPath == null
+        ? null
+        : remap(state.treeRevealPath!);
+    final anchor = rest.first;
+    final thread = state.thread?.copyWith(
+      workspaceRootPath: anchor.rootPath,
+      workspaceRoots: [for (final folder in rest) folder.rootPath],
+    );
+    if (thread != null && thread.persists) {
+      await _repository.saveThread(thread);
+    }
+    await _repository.rememberWorkspaceRoots([
+      for (final folder in rest) folder.rootPath,
+    ]);
+    final recent = await _repository.listRecentWorkspaces();
+    if (anchorChanged) _resetFlutterVerifyCycle();
+    String? novelKeywords = state.novelKeywordsContent;
+    var clearNovelKeywords = false;
+    if (anchorChanged) {
+      if (anchor.kind == CodingWorkspaceKind.novel) {
+        try {
+          novelKeywords = await CodingNovelKeywords.ensureFile(anchor.rootPath);
+        } catch (_) {
+          novelKeywords = null;
+          clearNovelKeywords = true;
+        }
+      } else {
+        novelKeywords = null;
+        clearNovelKeywords = true;
+      }
+    }
+    emit(
+      state.copyWith(
+        workspaceRoot: anchor.rootPath,
+        workspaceFolders: rest,
+        index: anchor.index,
+        gitBranch: anchor.gitBranch,
+        clearGitBranch: anchor.gitBranch == null,
+        openTabs: keptTabs,
+        activeTabPath: active,
+        clearActiveTab: active == null,
+        thread: thread,
+        recentWorkspaces: recent,
+        folderExpansion: _expansionAfterRemoval(
+          previous: state.folderExpansion,
+          removed: removed,
+          before: folders,
+          rest: rest,
+        ),
+        pendingPatches: keptPatches,
+        attachedSelection: keptSelection,
+        clearAttachedSelection: keptSelection == null,
+        attachedOpenFiles: keptOpenFiles,
+        attachedFolderStructures: keptStructures,
+        treeRevealPath: reveal,
+        clearTreeRevealPath: reveal == null,
+        novelKeywordsContent: novelKeywords,
+        clearNovelKeywordsContent: clearNovelKeywords,
+        workspaceStatusMessage: anchorChanged
+            ? 'ベースを ${anchor.label}'
+                  '（${CodingWorkspaceKindDetect.displayLabel(anchor.kind)}）'
+                  'に切り替えました'
+            : '外しました: ${removed.label}',
+        clearError: true,
+      ),
+    );
+    if (anchorChanged) {
+      final patternSystem = CodingPatternProfiles.systemFor(anchor.kind);
+      if (patternSystem != state.appliedPatternSystem) {
+        await _applyPatternProfile(
+          emit,
+          patternSystem,
+          state.patternSelection.levelOf(patternSystem),
+        );
+      }
+    }
+  }
+
+  Future<Map<String, bool>?> _loadFolderExpansion(
+    List<CodingWorkspaceFolder> folders,
+  ) async {
+    if (folders.isEmpty) return null;
+    if (folders.length == 1) {
+      return _repository.loadFolderExpansion(folders.first.rootPath);
+    }
+    final merged = <String, bool>{};
+    var any = false;
+    for (final folder in folders) {
+      final stored = await _repository.loadFolderExpansion(folder.rootPath);
+      if (stored == null) continue;
+      any = true;
+      for (final entry in stored.entries) {
+        merged[CodingWorkspaceSession.addPrefix(folder.label, entry.key)] =
+            entry.value;
+      }
+    }
+    return any ? merged : null;
+  }
+
+  Future<Map<String, bool>?> _expansionForAddedFolder({
+    required List<CodingWorkspaceFolder> folders,
+    required CodingWorkspaceFolder added,
+    required bool becameMulti,
+  }) async {
+    final merged = <String, bool>{};
+    if (becameMulti) {
+      final anchor = folders.first;
+      final current = state.folderExpansion;
+      if (current != null) {
+        for (final entry in current.entries) {
+          merged[CodingWorkspaceSession.addPrefix(anchor.label, entry.key)] =
+              entry.value;
+        }
+      }
+    } else if (state.folderExpansion != null) {
+      merged.addAll(state.folderExpansion!);
+    }
+    final stored = await _repository.loadFolderExpansion(added.rootPath);
+    if (stored != null) {
+      for (final entry in stored.entries) {
+        merged[CodingWorkspaceSession.addPrefix(added.label, entry.key)] =
+            entry.value;
+      }
+    }
+    if (merged.isEmpty && state.folderExpansion == null && stored == null) {
+      return null;
+    }
+    return merged;
+  }
+
+  Map<String, bool>? _expansionAfterRemoval({
+    required Map<String, bool>? previous,
+    required CodingWorkspaceFolder removed,
+    required List<CodingWorkspaceFolder> before,
+    required List<CodingWorkspaceFolder> rest,
+  }) {
+    if (previous == null || before.length <= 1) return null;
+    final next = <String, bool>{};
+    for (final entry in previous.entries) {
+      final mapped = _remapWorkspacePathAfterRemoval(
+        path: entry.key,
+        removed: removed,
+        before: before,
+        rest: rest,
+      );
+      if (mapped == null || mapped.isEmpty) continue;
+      next[mapped] = entry.value;
+    }
+    return next;
+  }
+
+  /// 外したフォルダのパスは捨て、1件に戻るときは残った接頭辞を外す。
+  String? _remapWorkspacePathAfterRemoval({
+    required String path,
+    required CodingWorkspaceFolder removed,
+    required List<CodingWorkspaceFolder> before,
+    required List<CodingWorkspaceFolder> rest,
+  }) {
+    final owner = CodingWorkspaceSession.owningLabel([
+      for (final folder in before) folder.label,
+    ], path);
+    if (owner != null && owner == removed.label) return null;
+    if (rest.length == 1) {
+      final stripped = CodingWorkspaceSession.removePrefix(
+        rest.first.label,
+        path,
+      );
+      return stripped.isEmpty ? null : stripped;
+    }
+    return path;
+  }
+
+  bool _isNovelKeywordsPath(String path) {
+    final folders = state.workspaceFolders;
+    final label = folders.length > 1 ? folders.first.label : null;
+    return CodingNovelKeywords.isKeywordsPath(path, workspaceLabel: label);
+  }
+
+  CodingWorkspaceLocation? _locationOf(String workspacePath) {
+    final folders = state.workspaceFolders;
+    if (folders.isEmpty) {
+      final root = state.workspaceRoot;
+      if (root == null || root.isEmpty) return null;
+      final index = state.index;
+      if (index == null) return null;
+      return CodingWorkspaceSession.locate(
+        folders: [
+          CodingWorkspaceFolder(
+            rootPath: root,
+            label: index.rootLabel,
+            index: index,
+            gitBranch: state.gitBranch,
+          ),
+        ],
+        workspacePath: workspacePath,
+      );
+    }
+    return CodingWorkspaceSession.resolveLocation(
+      folders: folders,
+      workspacePath: workspacePath,
+    );
+  }
+
+  String? _absoluteOf(String workspacePath) =>
+      _locationOf(workspacePath)?.absolute;
+
+  File? _fileAt(String workspacePath) {
+    final abs = _absoluteOf(workspacePath);
+    if (abs == null) return null;
+    return File(abs);
+  }
+
+  /// 複数フォルダで接頭辞が無いパスは、アンカーの中として解決する。
+  ({CodingWorkspaceLocation location, String workspacePath})?
+  _resolveWorkspaceFile(String workspacePath) {
+    final normalized = workspacePath.replaceAll('\\', '/').trim();
+    if (normalized.isEmpty) return null;
+    final direct = _locationOf(normalized);
+    if (direct == null) return null;
+    final folders = state.workspaceFolders;
+    final path = folders.length > 1
+        ? CodingWorkspaceSession.qualify(
+            folders,
+            direct.folder,
+            direct.innerRelative,
+          )
+        : direct.innerRelative;
+    return (location: direct, workspacePath: path);
+  }
+
+  CodingAssistState _withFolderIndex(
+    CodingAssistState base,
+    String rootPath,
+    CodingWorkspaceIndex index,
+  ) {
+    final folders = [
+      for (final folder in base.workspaceFolders)
+        if (CodingWorkspaceSession.compareKey(folder.rootPath) ==
+            CodingWorkspaceSession.compareKey(rootPath))
+          folder.copyWith(index: index)
+        else
+          folder,
+    ];
+    final anchorHit =
+        folders.isNotEmpty &&
+        CodingWorkspaceSession.compareKey(folders.first.rootPath) ==
+            CodingWorkspaceSession.compareKey(rootPath);
+    return base.copyWith(
+      workspaceFolders: folders.isEmpty ? base.workspaceFolders : folders,
+      index: anchorHit || folders.isEmpty ? index : base.index,
+    );
+  }
+
+  List<String> _qualifiedRelativeFiles() {
+    final folders = state.workspaceFolders;
+    if (folders.length <= 1) return state.index?.relativeFiles ?? const [];
+    return [
+      for (final folder in folders)
+        for (final path in folder.index.relativeFiles)
+          CodingWorkspaceSession.qualify(folders, folder, path),
+    ];
+  }
+
+  List<String> _qualifiedRelativeDirectories() {
+    final folders = state.workspaceFolders;
+    if (folders.length <= 1) {
+      return state.index?.relativeDirectories ?? const [];
+    }
+    return [
+      for (final folder in folders)
+        for (final path in folder.index.relativeDirectories)
+          CodingWorkspaceSession.qualify(folders, folder, path),
+    ];
+  }
+
   Future<void> _onOpenFile(
     CodingAssistOpenFileRequested event,
     Emitter<CodingAssistState> emit,
   ) async {
     final root = state.workspaceRoot;
     if (root == null) return;
-    final rel = event.relativePath.replaceAll('\\', '/');
+    final requested = event.relativePath.replaceAll('\\', '/');
+    final resolved = _resolveWorkspaceFile(requested);
+    if (resolved == null) {
+      emit(state.copyWith(errorMessage: 'ファイルを開けません: $requested'));
+      return;
+    }
+    final rel = resolved.workspacePath;
     final reveal = event.revealLine;
     final revealOffset = event.revealOffset;
     final revealLength = event.revealLength;
@@ -1631,8 +2297,12 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       return;
     }
     try {
-      final abs = p.join(root, rel);
-      final content = await CodingTextFile.read(File(abs));
+      final file = File(resolved.location.absolute);
+      if (!await file.exists()) {
+        emit(state.copyWith(errorMessage: 'ファイルを開けません: $rel'));
+        return;
+      }
+      final content = await CodingTextFile.read(file);
       emit(
         state.copyWith(
           openTabs: [
@@ -1718,8 +2388,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     emit(
       state.copyWith(
         openTabs: next,
-        novelKeywordsContent:
-            CodingNovelKeywords.isKeywordsPath(event.relativePath)
+        novelKeywordsContent: _isNovelKeywordsPath(event.relativePath)
             ? event.content
             : null,
       ),
@@ -1737,7 +2406,11 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         .firstOrNull;
     if (tab == null) return;
     try {
-      final file = File(p.join(root, tab.relativePath));
+      final file = _fileAt(tab.relativePath);
+      if (file == null) {
+        emit(state.copyWith(errorMessage: '保存できません: ${tab.relativePath}'));
+        return;
+      }
       await file.writeAsString(tab.content);
       final next = [
         for (final t in state.openTabs)
@@ -1750,8 +2423,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         state.copyWith(
           openTabs: next,
           workspaceStatusMessage: '保存しました',
-          novelKeywordsContent:
-              CodingNovelKeywords.isKeywordsPath(tab.relativePath)
+          novelKeywordsContent: _isNovelKeywordsPath(tab.relativePath)
               ? tab.content
               : null,
         ),
@@ -2486,6 +3158,22 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       ),
     );
     final store = CodingScreenDesignStore(root);
+    final foldersNow = state.workspaceFolders;
+    String? anchorInner(String workspacePath) {
+      final normalized = workspacePath.replaceAll('\\', '/');
+      if (foldersNow.length <= 1) return normalized;
+      final located = CodingWorkspaceSession.locate(
+        folders: foldersNow,
+        workspacePath: normalized,
+      );
+      if (located == null) return null;
+      if (CodingWorkspaceSession.compareKey(located.rootPath) !=
+          CodingWorkspaceSession.compareKey(root)) {
+        return null;
+      }
+      return located.innerRelative;
+    }
+
     final result = await store.save(
       CodingScreenDesignSaveRequest(
         id: card.screenId,
@@ -2500,7 +3188,9 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         rebuildList: rebuildList,
         unsavedPaths: {
           for (final tab in state.openTabs)
-            if (tab.dirty) tab.relativePath,
+            if (tab.dirty)
+              if (anchorInner(tab.relativePath) case final inner?)
+                if (inner.isNotEmpty) inner,
         },
       ),
     );
@@ -2527,30 +3217,42 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       for (final rel in result.savedPaths) {
         index = _ensureIndexedFile(index, rel);
       }
+      final withIndex = _withFolderIndex(state, root, index);
+      final folders = withIndex.workspaceFolders;
+      String ws(String rel) {
+        final normalized = rel.replaceAll('\\', '/');
+        if (folders.length <= 1) return normalized;
+        return CodingWorkspaceSession.qualify(
+          folders,
+          folders.first,
+          normalized,
+        );
+      }
+
       var tabs = state.openTabs;
-      final designRel = card.relativePath;
+      final designRel = ws(card.relativePath);
       for (final rel in result.savedPaths) {
         final text = await File(
           p.joinAll([root, ...rel.split('/')]),
         ).readAsString();
+        final path = ws(rel);
         final open = tabs.any(
-          (t) => t.relativePath.replaceAll('\\', '/') == rel,
+          (t) => t.relativePath.replaceAll('\\', '/') == path,
         );
         if (open) {
           tabs = [
             for (final t in tabs)
-              if (t.relativePath.replaceAll('\\', '/') == rel)
+              if (t.relativePath.replaceAll('\\', '/') == path)
                 t.copyWith(content: text, dirty: false)
               else
                 t,
           ];
-        } else if (rel == designRel) {
-          tabs = [...tabs, CodingOpenTab(relativePath: rel, content: text)];
+        } else if (rel == card.relativePath) {
+          tabs = [...tabs, CodingOpenTab(relativePath: path, content: text)];
         }
       }
       emit(
-        state.copyWith(
-          index: index,
+        withIndex.copyWith(
           openTabs: tabs,
           activeTabPath: designRel,
           bumpEditorBufferEpoch: true,
@@ -2793,6 +3495,10 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
   }
 
   String _normalizeWorkspacePath(String raw) {
+    final folders = state.workspaceFolders;
+    if (folders.length > 1) {
+      return CodingWorkspaceSession.canonicalize(raw: raw, folders: folders);
+    }
     final root = state.workspaceRoot;
     if (root == null || root.isEmpty) {
       return raw.replaceAll('\\', '/').trim();
@@ -2841,10 +3547,12 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       final open = state.openTabs
           .where((t) => t.relativePath.replaceAll('\\', '/') == rel)
           .firstOrNull;
-      final file = File(p.join(root, rel));
+      final file = _fileAt(rel);
       final existing =
           open?.content ??
-          (await file.exists() ? await CodingTextFile.read(file) : '');
+          (file != null && await file.exists()
+              ? await CodingTextFile.read(file)
+              : '');
       if (existing.trim().isEmpty) {
         marked.add(
           patch.relativePath == rel ? patch : patch.copyWith(relativePath: rel),
@@ -3090,8 +3798,8 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         .where((t) => t.relativePath.replaceAll('\\', '/') == rel)
         .firstOrNull;
     if (open != null) return open.content;
-    final file = File(p.join(root, rel));
-    if (await file.exists()) {
+    final file = _fileAt(rel);
+    if (file != null && await file.exists()) {
       try {
         return await CodingTextFile.read(file);
       } catch (_) {}
@@ -3108,7 +3816,8 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     if (open != null) return open.content.trim().isNotEmpty;
     final root = state.workspaceRoot;
     if (root == null) return false;
-    final file = File(p.join(root, rel));
+    final file = _fileAt(rel);
+    if (file == null) return false;
     if (!file.existsSync()) return false;
     try {
       return file.lengthSync() > 0;
@@ -3126,7 +3835,8 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     if (open != null) return open.content;
     final root = state.workspaceRoot;
     if (root == null) return null;
-    final file = File(p.join(root, rel));
+    final file = _fileAt(rel);
+    if (file == null) return null;
     if (!await file.exists()) return null;
     try {
       return await CodingTextFile.read(file);
@@ -3489,8 +4199,11 @@ $avoid$guidance
       final localRagStore = CodingLocalRagStore();
       final tools = CodingAgentTools(
         root,
-        indexedFiles: index?.relativeFiles ?? const [],
-        indexedDirectories: index?.relativeDirectories ?? const [],
+        folders: state.workspaceFolders.length > 1
+            ? state.workspaceFolders
+            : const [],
+        indexedFiles: _qualifiedRelativeFiles(),
+        indexedDirectories: _qualifiedRelativeDirectories(),
         rootLabel: index?.rootLabel,
         openBuffers: openBuffers,
         symbols: symbolIndex,
@@ -4530,8 +5243,8 @@ $avoid$guidance
     }
     final root = state.workspaceRoot;
     if (root == null) return null;
-    final file = File(p.join(root, rel));
-    if (!file.existsSync()) return null;
+    final file = _fileAt(rel);
+    if (file == null || !file.existsSync()) return null;
     try {
       return CodingTextFile.readSync(file);
     } catch (_) {
@@ -5250,10 +5963,7 @@ $avoid$guidance
     final apiMessages = _apiMessagesWithImages(
       deliverableMessages == null
           ? _withPreloadReads(built)
-          : [
-              for (final message in built)
-                Map<String, dynamic>.from(message),
-            ],
+          : [for (final message in built) Map<String, dynamic>.from(message)],
       messages,
     );
     var lastStreamEmit = DateTime.fromMillisecondsSinceEpoch(0);
@@ -5847,8 +6557,8 @@ $avoid$guidance
       bases.add(open.content);
     }
 
-    final file = File(p.join(root, rel));
-    if (await file.exists()) {
+    final file = _fileAt(rel);
+    if (file != null && await file.exists()) {
       try {
         final disk = await CodingTextFile.read(file);
         if (open == null || disk != open.content) {
@@ -5970,7 +6680,41 @@ $avoid$guidance
       case CodingFlutterVerifyAction.runAnalyze:
         break;
     }
-    await _runVerifyCommands(emit, root);
+    final target = _verifyWorkingDirectory();
+    if (target == null) return;
+    await _runVerifyCommands(emit, target);
+  }
+
+  /// 自動検証を走らせるフォルダ。異種だけの変更では null。
+  String? _verifyWorkingDirectory() {
+    final anchor = state.workspaceRoot;
+    if (anchor == null) return null;
+    final folders = state.workspaceFolders;
+    if (folders.length <= 1) return anchor;
+    if (_writtenPathsThisCycle.isEmpty) return anchor;
+    final base = folders.first.kind;
+    bool touched(CodingWorkspaceFolder folder) {
+      for (final path in _writtenPathsThisCycle) {
+        final located = CodingWorkspaceSession.resolveLocation(
+          folders: folders,
+          workspacePath: path,
+        );
+        if (located != null &&
+            CodingWorkspaceSession.compareKey(located.rootPath) ==
+                CodingWorkspaceSession.compareKey(folder.rootPath)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (folders.first.kind == base && touched(folders.first)) {
+      return folders.first.rootPath;
+    }
+    for (final folder in folders) {
+      if (folder.kind == base && touched(folder)) return folder.rootPath;
+    }
+    return null;
   }
 
   Future<void> _runVerifyCommands(
@@ -6065,7 +6809,8 @@ $avoid$guidance
         result: CodingFlutterVerifyResult(
           commandLabel: 'xcodebuild build',
           launchFailed: true,
-          launchError: plan.message ??
+          launchError:
+              plan.message ??
               'ルートに .xcodeproj / .xcworkspace / Package.swift がありません',
         ),
       );
@@ -6074,8 +6819,7 @@ $avoid$guidance
 
     final timeout = Duration(minutes: state.harness.analyzeTimeoutMinutes);
     final logMax = state.harness.verifyLogMaxChars;
-    String prepare(String raw) =>
-        codingXcodeBuildLog(raw, workspaceRoot: root);
+    String prepare(String raw) => codingXcodeBuildLog(raw, workspaceRoot: root);
 
     if (plan.kind == CodingSwiftRootKind.swiftPackage) {
       if (!emit.isDone) {
@@ -6208,9 +6952,7 @@ $avoid$guidance
     if (name == null) return null;
     try {
       if (plan.kind == CodingSwiftRootKind.xcodeProject) {
-        return await File(
-          p.join(root, name, 'project.pbxproj'),
-        ).readAsString();
+        return await File(p.join(root, name, 'project.pbxproj')).readAsString();
       }
       final xml = await File(
         p.join(root, name, 'contents.xcworkspacedata'),
@@ -7052,10 +7794,16 @@ $avoid$guidance
           patch.newSnippet?.replaceAll('\r\n', '\n') ??
           '';
 
-      final abs = p.join(root, rel);
-      final file = File(abs);
+      final resolved = _resolveWorkspaceFile(rel);
+      if (resolved == null) {
+        emit(state.copyWith(errorMessage: '作成できません: $rel'));
+        return;
+      }
+      final place = resolved.location;
+      final wsPath = resolved.workspacePath;
+      final file = File(place.absolute);
       final open = state.openTabs
-          .where((t) => t.relativePath.replaceAll('\\', '/') == rel)
+          .where((t) => t.relativePath.replaceAll('\\', '/') == wsPath)
           .firstOrNull;
 
       final existing =
@@ -7089,40 +7837,47 @@ $avoid$guidance
 
       await file.parent.create(recursive: true);
       await file.writeAsString(content);
-      _rememberWrittenPath(rel);
+      _rememberWrittenPath(wsPath);
       var membershipNote = '';
-      if (rel.toLowerCase().endsWith('.swift') &&
-          state.index?.kind == CodingWorkspaceKind.swiftXcode) {
+      final anchorRoot = state.workspaceFolders.isEmpty
+          ? state.workspaceRoot
+          : state.workspaceFolders.first.rootPath;
+      if (place.innerRelative.toLowerCase().endsWith('.swift') &&
+          state.index?.kind == CodingWorkspaceKind.swiftXcode &&
+          anchorRoot != null &&
+          CodingWorkspaceSession.compareKey(place.rootPath) ==
+              CodingWorkspaceSession.compareKey(anchorRoot)) {
         final note = await codingEnsureSwiftTargetMembership(
-          workspaceRoot: root,
-          relativePath: rel,
+          workspaceRoot: place.rootPath,
+          relativePath: place.innerRelative,
         );
         if (note != null && note.trim().isNotEmpty) {
           membershipNote = note.trim();
         }
       }
 
-      final scanned = await _scanWorkspace(root);
-      final index = _ensureIndexedFile(scanned, rel);
+      final scanned = await _scanWorkspace(place.rootPath);
+      final index = _ensureIndexedFile(scanned, place.innerRelative);
+      final withIndex = _withFolderIndex(state, place.rootPath, index);
 
       var tabs = state.openTabs;
       if (open != null) {
         tabs = [
           for (final t in tabs)
-            if (t.relativePath.replaceAll('\\', '/') == rel)
+            if (t.relativePath.replaceAll('\\', '/') == wsPath)
               t.copyWith(content: content, dirty: false)
             else
               t,
         ];
       } else {
-        tabs = [...tabs, CodingOpenTab(relativePath: rel, content: content)];
+        tabs = [...tabs, CodingOpenTab(relativePath: wsPath, content: content)];
       }
 
       final pending = _withPatchStatus(
         state.pendingPatches,
         patch.id,
         CodingPatchStatus.applied,
-        relativePath: rel,
+        relativePath: wsPath,
         omitCard: auto ? true : null,
       );
       final thread = state.thread?.copyWith(
@@ -7136,16 +7891,15 @@ $avoid$guidance
       }
 
       emit(
-        state.copyWith(
-          index: index,
+        withIndex.copyWith(
           openTabs: tabs,
-          activeTabPath: rel,
+          activeTabPath: wsPath,
           pendingPatches: pending,
           thread: thread,
           bumpEditorBufferEpoch: true,
           agentStatusMessage: membershipNote.isEmpty
-              ? (auto ? '自動作成: $rel' : '作成: $rel')
-              : '${auto ? '自動作成' : '作成'}: $rel / $membershipNote',
+              ? (auto ? '自動作成: $wsPath' : '作成: $wsPath')
+              : '${auto ? '自動作成' : '作成'}: $wsPath / $membershipNote',
           clearError: true,
         ),
       );
@@ -7182,8 +7936,11 @@ $avoid$guidance
           ? patch
           : patch.copyWith(relativePath: rel);
 
-      final abs = p.join(root, rel);
-      final file = File(abs);
+      final file = _fileAt(rel);
+      if (file == null) {
+        emit(state.copyWith(errorMessage: 'パスを解決できません: $rel'));
+        return;
+      }
       final open = state.openTabs
           .where((t) => t.relativePath.replaceAll('\\', '/') == rel)
           .firstOrNull;
@@ -7583,7 +8340,8 @@ $avoid$guidance
     if (contentChanged) {
       if (root == null || rel.isEmpty) return;
       try {
-        final file = File(p.join(root, rel));
+        final file = _fileAt(rel);
+        if (file == null) return;
         await file.parent.create(recursive: true);
         await file.writeAsString(resolved.afterContent);
         _rememberWrittenPath(rel);
@@ -7698,8 +8456,11 @@ $avoid$guidance
     }
 
     try {
-      final abs = p.join(root, rel);
-      final file = File(abs);
+      final file = _fileAt(rel);
+      if (file == null) {
+        emit(state.copyWith(errorMessage: 'パスを解決できません: $rel'));
+        return;
+      }
       await file.parent.create(recursive: true);
       await file.writeAsString(before);
       _rememberWrittenPath(rel);
@@ -8044,7 +8805,7 @@ $avoid$guidance
         pendingImagePaths: next,
         errorMessage: rejected.isEmpty
             ? null
-              : '画像は png / jpeg / webp / gif を $codingMaxAttachedImages枚までです',
+            : '画像は png / jpeg / webp / gif を $codingMaxAttachedImages枚までです',
         clearError: rejected.isEmpty,
       ),
     );
@@ -8072,7 +8833,7 @@ $avoid$guidance
     final index = state.index;
     if (root == null || index == null) return;
     final paths = CodingFileTreeNode.filesUnderDirectory(
-      index.relativeFiles,
+      _qualifiedRelativeFiles(),
       event.relativePath,
     );
     if (paths.isEmpty) {
@@ -8092,8 +8853,8 @@ $avoid$guidance
         continue;
       }
       try {
-        final file = File(p.join(root, rel));
-        if (!await file.exists()) {
+        final file = _fileAt(rel);
+        if (file == null || !await file.exists()) {
           failed++;
           continue;
         }
@@ -8723,13 +9484,33 @@ $avoid$guidance
     if (root == null) return;
     emit(state.copyWith(workspaceStatusMessage: '索引を更新中…', clearError: true));
     try {
-      final index = await _scanWorkspace(root);
-      final branch = await CodingGit.currentBranch(root);
+      var folders = state.workspaceFolders;
+      CodingWorkspaceIndex index;
+      String? branch;
+      if (folders.isEmpty) {
+        index = await _scanWorkspace(root);
+        branch = await CodingGit.currentBranch(root);
+      } else {
+        final refreshed = <CodingWorkspaceFolder>[];
+        for (final folder in folders) {
+          final scanned = await _scanWorkspace(folder.rootPath);
+          final folderBranch = await CodingGit.currentBranch(folder.rootPath);
+          refreshed.add(
+            folder.copyWith(
+              index: scanned,
+              gitBranch: folderBranch,
+              clearGitBranch: folderBranch == null,
+            ),
+          );
+        }
+        folders = refreshed;
+        index = folders.first.index;
+        branch = folders.first.gitBranch;
+      }
       final nextTabs = <CodingOpenTab>[];
       for (final tab in state.openTabs) {
-        final abs = p.join(root, tab.relativePath);
-        final file = File(abs);
-        if (!await file.exists()) continue;
+        final file = _fileAt(tab.relativePath);
+        if (file == null || !await file.exists()) continue;
         if (tab.dirty) {
           nextTabs.add(tab);
         } else {
@@ -8747,6 +9528,7 @@ $avoid$guidance
       }
       emit(
         state.copyWith(
+          workspaceFolders: folders,
           index: index,
           gitBranch: branch,
           clearGitBranch: branch == null,
@@ -8774,8 +9556,8 @@ $avoid$guidance
     final rel = state.activeTabPath?.replaceAll('\\', '/');
     if (root == null || rel == null) return;
     try {
-      final file = File(p.join(root, rel));
-      if (!await file.exists()) {
+      final file = _fileAt(rel);
+      if (file == null || !await file.exists()) {
         emit(state.copyWith(errorMessage: '再読込できません（ディスクにありません）: $rel'));
         return;
       }
@@ -8817,7 +9599,12 @@ $avoid$guidance
         parentRelativeDir: parent,
       );
       final rel = parent.isEmpty ? name : '$parent/$name';
-      final abs = p.join(root, rel);
+      final resolved = _resolveWorkspaceFile(rel);
+      final abs = resolved?.location.absolute;
+      if (abs == null) {
+        used.add(rel);
+        continue;
+      }
       final taken = await File(abs).exists() || await Directory(abs).exists();
       if (taken) {
         used.add(rel);
@@ -8859,31 +9646,37 @@ $avoid$guidance
     }
     final parent = _normalizeRelDir(parentRelativeDir);
     final rel = parent.isEmpty ? safeName : '$parent/$safeName';
-    final abs = p.join(root, rel);
+    final resolved = _resolveWorkspaceFile(rel);
+    if (resolved == null) {
+      emit(state.copyWith(errorMessage: '作成できません: $rel'));
+      return;
+    }
+    final place = resolved.location;
+    final wsPath = resolved.workspacePath;
     try {
-      final file = File(abs);
-      if (await file.exists() || await Directory(abs).exists()) {
-        emit(state.copyWith(errorMessage: '既に存在します: $rel'));
+      final file = File(place.absolute);
+      if (await file.exists() || await Directory(place.absolute).exists()) {
+        emit(state.copyWith(errorMessage: '既に存在します: $wsPath'));
         return;
       }
       await file.parent.create(recursive: true);
       await file.writeAsString('');
       // 走査対象外拡張子でもツリーに出す（明示作成したファイルは必ず載せる）。
-      final scanned = await _scanWorkspace(root);
-      final index = _ensureIndexedFile(scanned, rel);
-      final alreadyOpen = state.openTabs.any((t) => t.relativePath == rel);
+      final scanned = await _scanWorkspace(place.rootPath);
+      final index = _ensureIndexedFile(scanned, place.innerRelative);
+      final withIndex = _withFolderIndex(state, place.rootPath, index);
+      final alreadyOpen = state.openTabs.any((t) => t.relativePath == wsPath);
       emit(
-        state.copyWith(
-          index: index,
+        withIndex.copyWith(
           openTabs: alreadyOpen
               ? state.openTabs
               : [
                   ...state.openTabs,
-                  CodingOpenTab(relativePath: rel, content: ''),
+                  CodingOpenTab(relativePath: wsPath, content: ''),
                 ],
-          activeTabPath: rel,
+          activeTabPath: wsPath,
           bumpEditorBufferEpoch: !alreadyOpen,
-          workspaceStatusMessage: '作成: $rel',
+          workspaceStatusMessage: '作成: $wsPath',
           clearError: true,
         ),
       );
@@ -8905,19 +9698,25 @@ $avoid$guidance
     }
     final parent = _normalizeRelDir(event.parentRelativeDir);
     final rel = parent.isEmpty ? name : '$parent/$name';
-    final abs = p.join(root, rel);
+    final resolved = _resolveWorkspaceFile(rel);
+    if (resolved == null) {
+      emit(state.copyWith(errorMessage: '作成できません: $rel'));
+      return;
+    }
+    final place = resolved.location;
+    final wsPath = resolved.workspacePath;
     try {
-      final dir = Directory(abs);
-      if (await dir.exists() || await File(abs).exists()) {
-        emit(state.copyWith(errorMessage: '既に存在します: $rel'));
+      final dir = Directory(place.absolute);
+      if (await dir.exists() || await File(place.absolute).exists()) {
+        emit(state.copyWith(errorMessage: '既に存在します: $wsPath'));
         return;
       }
       await dir.create(recursive: true);
-      final index = await _scanWorkspace(root);
+      final scanned = await _scanWorkspace(place.rootPath);
+      final withIndex = _withFolderIndex(state, place.rootPath, scanned);
       emit(
-        state.copyWith(
-          index: index,
-          workspaceStatusMessage: 'フォルダ作成: $rel',
+        withIndex.copyWith(
+          workspaceStatusMessage: 'フォルダ作成: $wsPath',
           clearError: true,
         ),
       );
@@ -8937,7 +9736,29 @@ $avoid$guidance
     if (source.isEmpty) return;
 
     final baseName = p.basename(source);
-    final destRel = targetDir.isEmpty ? baseName : '$targetDir/$baseName';
+    final srcLoc = _locationOf(source);
+    final destParent = targetDir.isEmpty
+        ? _locationOf('')
+        : _locationOf(targetDir);
+    if (srcLoc == null || destParent == null) {
+      emit(state.copyWith(errorMessage: '移動先が分かりません'));
+      return;
+    }
+    if (CodingWorkspaceSession.compareKey(srcLoc.rootPath) !=
+        CodingWorkspaceSession.compareKey(destParent.rootPath)) {
+      emit(state.copyWith(errorMessage: 'フォルダをまたぐ移動はできません'));
+      return;
+    }
+    final destInner = destParent.innerRelative.isEmpty
+        ? baseName
+        : '${destParent.innerRelative}/$baseName';
+    final destRel = state.workspaceFolders.length > 1
+        ? CodingWorkspaceSession.qualify(
+            state.workspaceFolders,
+            destParent.folder,
+            destInner,
+          )
+        : destInner;
     if (source == destRel) return;
 
     if (event.sourceIsDirectory) {
@@ -8950,8 +9771,8 @@ $avoid$guidance
     final srcParent = _normalizeRelDir(p.dirname(source));
     if (srcParent == targetDir) return;
 
-    final srcAbs = p.join(root, source);
-    final destAbs = p.join(root, destRel);
+    final srcAbs = srcLoc.absolute;
+    final destAbs = p.join(destParent.rootPath, destInner);
     try {
       if (await File(destAbs).exists() || await Directory(destAbs).exists()) {
         emit(state.copyWith(errorMessage: '移動先に同名が既にあります: $destRel'));
@@ -8987,7 +9808,8 @@ $avoid$guidance
         }
       }
 
-      final index = await _scanWorkspace(root);
+      final index = await _scanWorkspace(destParent.rootPath);
+      final placed = _withFolderIndex(state, destParent.rootPath, index);
       final previousExpansion = state.folderExpansion;
       final nextExpansion = event.sourceIsDirectory
           ? CodingFolderExpansion.movePrefix(
@@ -8997,8 +9819,7 @@ $avoid$guidance
             )
           : null;
       emit(
-        state.copyWith(
-          index: index,
+        placed.copyWith(
           openTabs: nextTabs,
           activeTabPath: active,
           clearActiveTab: active == null,
@@ -9031,12 +9852,28 @@ $avoid$guidance
       emit(state.copyWith(errorMessage: '名前が不正です'));
       return;
     }
-    final parent = _normalizeRelDir(p.dirname(source));
-    final destRel = parent.isEmpty ? newName : '$parent/$newName';
+    final srcLoc = _locationOf(source);
+    if (srcLoc == null) {
+      emit(state.copyWith(errorMessage: '名前を変更できません: $source'));
+      return;
+    }
+    final parentInner = srcLoc.innerRelative.contains('/')
+        ? p.dirname(srcLoc.innerRelative).replaceAll('\\', '/')
+        : '';
+    final destInner = parentInner.isEmpty || parentInner == '.'
+        ? newName
+        : '$parentInner/$newName';
+    final destRel = state.workspaceFolders.length > 1
+        ? CodingWorkspaceSession.qualify(
+            state.workspaceFolders,
+            srcLoc.folder,
+            destInner,
+          )
+        : destInner;
     if (source == destRel) return;
 
-    final srcAbs = p.join(root, source);
-    final destAbs = p.join(root, destRel);
+    final srcAbs = srcLoc.absolute;
+    final destAbs = p.join(srcLoc.rootPath, destInner);
     try {
       if (await File(destAbs).exists() || await Directory(destAbs).exists()) {
         emit(state.copyWith(errorMessage: '同名が既にあります: $destRel'));
@@ -9071,7 +9908,8 @@ $avoid$guidance
         }
       }
 
-      final index = await _scanWorkspace(root);
+      final index = await _scanWorkspace(srcLoc.rootPath);
+      final placed = _withFolderIndex(state, srcLoc.rootPath, index);
       final previousExpansion = state.folderExpansion;
       final nextExpansion = event.isDirectory
           ? CodingFolderExpansion.movePrefix(
@@ -9081,8 +9919,7 @@ $avoid$guidance
             )
           : null;
       emit(
-        state.copyWith(
-          index: index,
+        placed.copyWith(
           openTabs: nextTabs,
           activeTabPath: active,
           clearActiveTab: active == null,
@@ -9110,7 +9947,12 @@ $avoid$guidance
     if (root == null) return;
     final rel = event.relativePath.replaceAll('\\', '/').trim();
     if (rel.isEmpty) return;
-    final abs = p.join(root, rel);
+    final located = _locationOf(rel);
+    if (located == null) {
+      emit(state.copyWith(errorMessage: '削除できません: $rel'));
+      return;
+    }
+    final abs = located.absolute;
     try {
       if (event.isDirectory) {
         final dir = Directory(abs);
@@ -9141,7 +9983,8 @@ $avoid$guidance
         }
       }
 
-      final index = await _scanWorkspace(root);
+      final index = await _scanWorkspace(located.rootPath);
+      final placed = _withFolderIndex(state, located.rootPath, index);
       final previousExpansion = state.folderExpansion;
       final nextExpansion = event.isDirectory
           ? CodingFolderExpansion.removePrefix(
@@ -9150,8 +9993,7 @@ $avoid$guidance
             )
           : null;
       emit(
-        state.copyWith(
-          index: index,
+        placed.copyWith(
           openTabs: nextTabs,
           activeTabPath: active,
           clearActiveTab: active == null,
@@ -9175,12 +10017,17 @@ $avoid$guidance
     CodingAssistGitAddRequested event,
     Emitter<CodingAssistState> emit,
   ) async {
-    final root = state.workspaceRoot;
-    if (root == null) return;
+    final located = _locationOf(event.relativePath);
+    if (located == null) {
+      emit(
+        state.copyWith(errorMessage: 'git add できません: ${event.relativePath}'),
+      );
+      return;
+    }
     try {
       await CodingGit.add(
-        workspaceRoot: root,
-        relativePath: event.relativePath,
+        workspaceRoot: located.rootPath,
+        relativePath: located.innerRelative,
       );
       emit(
         state.copyWith(

@@ -7,6 +7,8 @@ class _StatusBar extends StatelessWidget {
     this.swiftLspStatus,
     this.dartServerRunning = false,
     this.swiftServerRunning = false,
+    this.clangdLspStatus,
+    this.clangdServerRunning = false,
     this.swiftSchemes = const [],
     this.swiftScheme,
     this.onSelectSwiftScheme,
@@ -17,6 +19,8 @@ class _StatusBar extends StatelessWidget {
   final String? swiftLspStatus;
   final bool dartServerRunning;
   final bool swiftServerRunning;
+  final String? clangdLspStatus;
+  final bool clangdServerRunning;
   final List<String> swiftSchemes;
   final String? swiftScheme;
   final ValueChanged<String>? onSelectSwiftScheme;
@@ -103,6 +107,12 @@ class _StatusBar extends StatelessWidget {
               schemes: swiftSchemes,
               selectedScheme: swiftScheme,
               onSelectScheme: onSelectSwiftScheme,
+            ),
+            const SizedBox(width: 16),
+            _ServerRunLabel(
+              name: 'clangd',
+              running: clangdServerRunning,
+              detail: clangdLspStatus,
             ),
           ],
         ),

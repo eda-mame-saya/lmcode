@@ -8,6 +8,7 @@ class _EditorPane extends StatefulWidget {
     required this.findController,
     required this.dartLsp,
     required this.swiftLsp,
+    required this.clangdLsp,
     required this.minimapCollapsed,
     required this.onToggleMinimap,
     required this.onSave,
@@ -24,6 +25,7 @@ class _EditorPane extends StatefulWidget {
   final CodeFindController findController;
   final CodingDartLspController dartLsp;
   final CodingSwiftLspController swiftLsp;
+  final CodingClangdLspController clangdLsp;
   final bool minimapCollapsed;
   final VoidCallback onToggleMinimap;
   final VoidCallback onSave;
@@ -507,6 +509,12 @@ class _EditorPaneState extends State<_EditorPane> {
               workingDirectory: terminalCwd,
               flutterWorkspace:
                   state.index?.kind == CodingWorkspaceKind.flutter,
+              platformioWorkspace:
+                  state.index?.kind == CodingWorkspaceKind.platformio,
+              platformioTargets: widget.clangdLsp.project?.envs ?? const [],
+              platformioEnv: widget.clangdLsp.env,
+              onPlatformioEnvChanged: widget.clangdLsp.selectEnv,
+              onPlatformioReload: widget.clangdLsp.reloadIni,
               collapsed: _terminalCollapsed,
               height: terminalH,
               onToggleCollapsed: () =>
@@ -864,8 +872,10 @@ class _EditorPaneState extends State<_EditorPane> {
       editorFontSize: state.uiFontSizes.editor,
       activeTabPath: path,
       workspaceRoot: state.workspaceRoot,
+      workspaceFolders: state.workspaceFolders,
       dartLsp: widget.dartLsp,
       swiftLsp: widget.swiftLsp,
+      clangdLsp: widget.clangdLsp,
       minimapCollapsed: minimapCollapsed,
       onToggleMinimap: onToggleMinimap,
       novelSettings: novelMode ? state.novelSettings : null,
@@ -1047,8 +1057,10 @@ class _CodeEditorHost extends StatefulWidget {
     required this.highlight,
     required this.activeTabPath,
     required this.workspaceRoot,
+    required this.workspaceFolders,
     required this.dartLsp,
     required this.swiftLsp,
+    required this.clangdLsp,
     required this.minimapCollapsed,
     required this.onToggleMinimap,
     required this.onSave,
@@ -1073,8 +1085,10 @@ class _CodeEditorHost extends StatefulWidget {
   final CodeHighlightTheme? highlight;
   final String? activeTabPath;
   final String? workspaceRoot;
+  final List<CodingWorkspaceFolder> workspaceFolders;
   final CodingDartLspController dartLsp;
   final CodingSwiftLspController swiftLsp;
+  final CodingClangdLspController clangdLsp;
   final bool minimapCollapsed;
   final VoidCallback onToggleMinimap;
   final CodingNovelSettings? novelSettings;
@@ -1103,6 +1117,7 @@ class _CodeEditorHostState extends State<_CodeEditorHost> {
   CodingDartLspPromptsBuilder? _lspPrompts;
   bool _seenDartReady = false;
   bool _seenSwiftReady = false;
+  bool _seenClangReady = false;
   OverlayEntry? _definitionEntry;
   String _definitionTitle = '';
   String _definitionBody = '';
@@ -1114,6 +1129,7 @@ class _CodeEditorHostState extends State<_CodeEditorHost> {
     _scrollController = CodeScrollController();
     _seenDartReady = widget.dartLsp.isReady;
     _seenSwiftReady = widget.swiftLsp.isReady;
+    _seenClangReady = widget.clangdLsp.isReady;
     _refreshLspPrompts();
     if (widget.revealLine != null) {
       _scheduleReveal();
@@ -1125,6 +1141,7 @@ class _CodeEditorHostState extends State<_CodeEditorHost> {
     super.didUpdateWidget(oldWidget);
     final dartReady = widget.dartLsp.isReady;
     final swiftReady = widget.swiftLsp.isReady;
+    final clangReady = widget.clangdLsp.isReady;
     if (oldWidget.controller != widget.controller) {
       _scrollSelectionIntoView(widget.controller);
     }
@@ -1132,10 +1149,13 @@ class _CodeEditorHostState extends State<_CodeEditorHost> {
         oldWidget.workspaceRoot != widget.workspaceRoot ||
         oldWidget.dartLsp != widget.dartLsp ||
         oldWidget.swiftLsp != widget.swiftLsp ||
+        oldWidget.clangdLsp != widget.clangdLsp ||
         dartReady != _seenDartReady ||
-        swiftReady != _seenSwiftReady) {
+        swiftReady != _seenSwiftReady ||
+        clangReady != _seenClangReady) {
       _seenDartReady = dartReady;
       _seenSwiftReady = swiftReady;
+      _seenClangReady = clangReady;
       _refreshLspPrompts();
     } else if (_lspPrompts != null) {
       _lspPrompts!.fullText = widget.controller.text;
@@ -1320,14 +1340,28 @@ class _CodeEditorHostState extends State<_CodeEditorHost> {
     } else if (lower.endsWith('.swift') && widget.swiftLsp.isReady) {
       source = widget.swiftLsp;
       suffix = '.swift';
+    } else if (CodingPlatformio.languageIdForPath(path) != null &&
+        widget.clangdLsp.isReady) {
+      source = widget.clangdLsp;
+      suffix = '.cpp';
     } else {
       _lspPrompts = null;
       return;
     }
+    final cFamily = CodingPlatformio.languageIdForPath(path) != null;
     _lspPrompts = CodingDartLspPromptsBuilder(
       lsp: source,
-      absolutePath: p.join(root, path),
+      absolutePath:
+          CodingWorkspaceSession.absolutePath(
+            folders: widget.workspaceFolders,
+            fallbackRoot: root,
+            workspacePath: path,
+          ) ??
+          p.join(root, path),
       pathSuffix: suffix,
+      acceptsPath: cFamily
+          ? (absolute) => CodingPlatformio.languageIdForPath(absolute) != null
+          : null,
       fullText: widget.controller.text,
       onNotifierReady: (_) {},
       editingValue: () => widget.controller.value,
@@ -1361,11 +1395,15 @@ class _CodeEditorHostState extends State<_CodeEditorHost> {
         !selection.isCollapsed &&
         selectedText.isNotEmpty;
     final query = _selectedIdentifier();
+    final lowerPath = path?.toLowerCase() ?? '';
+    final canDefine =
+        query != null &&
+        (lowerPath.endsWith('.dart') || lowerPath.endsWith('.swift'));
     final canEmphasize =
         widget.novelSettings != null &&
         !selection.isCollapsed &&
         selectedText.trim().isNotEmpty;
-    if (!canAttach && query == null && !canEmphasize) return;
+    if (!canAttach && !canDefine && !canEmphasize) return;
     final startLine = selection.startIndex + 1;
     final endLine = selection.endIndex + 1;
     final selected = await showMenu<String>(
@@ -1382,7 +1420,7 @@ class _CodeEditorHostState extends State<_CodeEditorHost> {
             value: 'attach',
             child: Text(CodingPromptAction.attachSelection.menuLabel),
           ),
-        if (query != null)
+        if (canDefine)
           const PopupMenuItem(value: 'definition', child: Text('定義を表示')),
         if (canEmphasize)
           const PopupMenuItem(value: 'emphasis', child: Text('強調ルビを付与')),
@@ -1433,7 +1471,13 @@ class _CodeEditorHostState extends State<_CodeEditorHost> {
       _presentDefinitionBalloon(anchor, query.word, '定義が見つかりません');
       return;
     }
-    final absolutePath = p.join(root, path);
+    final absolutePath =
+        CodingWorkspaceSession.absolutePath(
+          folders: widget.workspaceFolders,
+          fallbackRoot: root,
+          workspacePath: path,
+        ) ??
+        p.join(root, path);
     final snippet = isSwift
         ? await widget.swiftLsp.definitionAt(
             absolutePath: absolutePath,

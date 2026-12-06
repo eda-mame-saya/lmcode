@@ -222,6 +222,7 @@ final class CodingThread {
     required this.workspaceRootPath,
     required this.messages,
     required this.updatedAt,
+    this.workspaceRoots = const [],
     this.pendingPatches = const [],
     this.contextWarningLevel = CodingContextWarningLevel.none,
     this.compactedSummary,
@@ -243,6 +244,9 @@ final class CodingThread {
   final String id;
   final String title;
   final String workspaceRootPath;
+
+  /// 追加順のフォルダ絶対パス。先頭がアンカー。[workspaceRootPath] と同じ。
+  final List<String> workspaceRoots;
   final List<CodingChatMessage> messages;
   final DateTime updatedAt;
   final List<CodingProposedPatch> pendingPatches;
@@ -257,6 +261,8 @@ final class CodingThread {
 
   CodingThread copyWith({
     String? title,
+    String? workspaceRootPath,
+    List<String>? workspaceRoots,
     List<CodingChatMessage>? messages,
     DateTime? updatedAt,
     List<CodingProposedPatch>? pendingPatches,
@@ -269,7 +275,8 @@ final class CodingThread {
     return CodingThread(
       id: id,
       title: title ?? this.title,
-      workspaceRootPath: workspaceRootPath,
+      workspaceRootPath: workspaceRootPath ?? this.workspaceRootPath,
+      workspaceRoots: workspaceRoots ?? this.workspaceRoots,
       messages: messages ?? this.messages,
       updatedAt: updatedAt ?? this.updatedAt,
       pendingPatches: pendingPatches ?? this.pendingPatches,
@@ -288,6 +295,7 @@ final class CodingThread {
     'id': id,
     'title': title,
     'workspaceRootPath': workspaceRootPath,
+    if (workspaceRoots.isNotEmpty) 'workspaceRoots': workspaceRoots,
     'updatedAt': updatedAt.toIso8601String(),
     'messages': messages.map((m) => m.toJson()).toList(),
     'pendingPatches': pendingPatches.map((p) => p.toJson()).toList(),
@@ -323,10 +331,19 @@ final class CodingThread {
       }
     }
     final upTo = json['compactedUpToExclusive'];
+    final roots = <String>[];
+    final rawRoots = json['workspaceRoots'];
+    if (rawRoots is List) {
+      for (final item in rawRoots) {
+        final path = '$item'.trim();
+        if (path.isNotEmpty) roots.add(path);
+      }
+    }
     return CodingThread(
       id: '${json['id'] ?? ''}',
       title: '${json['title'] ?? '無題'}',
       workspaceRootPath: '${json['workspaceRootPath'] ?? ''}',
+      workspaceRoots: roots,
       messages: msgs,
       updatedAt:
           DateTime.tryParse('${json['updatedAt'] ?? ''}') ?? DateTime.now(),

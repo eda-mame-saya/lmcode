@@ -1,3 +1,4 @@
+import '../../domain/coding_workspace_session.dart';
 import '../../domain/entities/coding_assist_entities.dart';
 import '../../domain/repositories/coding_assist_repository.dart';
 import '../datasources/coding_assist_local_datasource.dart';
@@ -15,7 +16,7 @@ class CodingAssistRepositoryImpl implements CodingAssistRepository {
   }
 
   @override
-  Future<List<String>> listRecentWorkspaces() {
+  Future<List<CodingRecentWorkspace>> listRecentWorkspaces() {
     return _local.listRecentWorkspaces();
   }
 
@@ -37,6 +38,11 @@ class CodingAssistRepositoryImpl implements CodingAssistRepository {
   @override
   Future<void> rememberWorkspace(String rootPath) {
     return _local.rememberWorkspace(rootPath);
+  }
+
+  @override
+  Future<void> rememberWorkspaceRoots(List<String> roots) {
+    return _local.rememberWorkspaceRoots(roots);
   }
 
   @override

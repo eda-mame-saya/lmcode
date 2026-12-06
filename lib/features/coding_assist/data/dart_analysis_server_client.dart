@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:path/path.dart' as p;
+
 import '../domain/coding_lsp_snippet.dart';
 
 /// 最小 LSP クライアント（initialize / document sync / completion）。
@@ -24,11 +26,13 @@ class DartAnalysisServerClient {
     required String executable,
     List<String> arguments = const ['language-server', '--protocol=lsp'],
     required String workspaceRoot,
+    List<String> analysisRoots = const [],
     Map<String, String>? environment,
 
     /// 補完をスニペット形式（キャレット位置 `$0` 付き）で受け取る。
     /// Dart の named 引数補完（`child: ,`）をカンマの左に止めるために使う。
     bool snippetSupport = false,
+    Duration initializeTimeout = const Duration(seconds: 20),
   }) async {
     await stop();
     final root = workspaceRoot.trim();
@@ -46,7 +50,14 @@ class DartAnalysisServerClient {
     _stdoutSub = process.stdout.listen(_onStdout);
     _stderrSub = process.stderr.listen((_) {});
 
-    final rootUri = Uri.file(root, windows: Platform.isWindows).toString();
+    final analysis = analysisRoots
+        .map((path) => path.trim())
+        .where((path) => path.isNotEmpty)
+        .toList();
+    if (analysis.isEmpty) analysis.add(root);
+    final rootUri = Uri.file(analysis.first, windows: Platform.isWindows).toString();
+    String folderUri(String path) =>
+        Uri.file(path, windows: Platform.isWindows).toString();
     await _request('initialize', {
       'processId': pid,
       'rootUri': rootUri,
@@ -79,10 +90,11 @@ class DartAnalysisServerClient {
         },
       },
       'workspaceFolders': [
-        {'uri': rootUri, 'name': 'workspace'},
+        for (final path in analysis)
+          {'uri': folderUri(path), 'name': p.basename(path)},
       ],
       'clientInfo': {'name': 'lmcode', 'version': '1.0'},
-    });
+    }, timeout: initializeTimeout);
     await _notify('initialized', {});
     _started = true;
   }
@@ -375,6 +387,14 @@ class DartAnalysisServerClient {
   }
 
   void _handleMessage(Map<String, dynamic> message) {
+    final method = message['method'];
+    if (method is String &&
+        message.containsKey('id') &&
+        !message.containsKey('result') &&
+        !message.containsKey('error')) {
+      _replyToServerRequest(message);
+      return;
+    }
     if (message.containsKey('id') &&
         (message.containsKey('result') || message.containsKey('error'))) {
       final id = message['id'];
@@ -392,6 +412,24 @@ class DartAnalysisServerClient {
       return;
     }
     // server → client 通知は無視（diagnostics 等）
+  }
+
+  /// clangd は initialize 中に `workspace/configuration` 等を要求する。
+  /// 返事が無いと補完まで進まないことがある。
+  void _replyToServerRequest(Map<String, dynamic> message) {
+    final method = message['method'];
+    Object? result;
+    if (method == 'workspace/configuration') {
+      final params = message['params'];
+      final items = params is Map ? params['items'] : null;
+      final count = items is List && items.isNotEmpty ? items.length : 1;
+      result = List<Object?>.filled(count, null);
+    }
+    _writeMessage({
+      'jsonrpc': '2.0',
+      'id': message['id'],
+      'result': result,
+    });
   }
 }
 

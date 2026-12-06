@@ -42,9 +42,13 @@ abstract final class CodingNovelKeywords {
     return defaultTemplate;
   }
 
-  static bool isKeywordsPath(String? relativePath) {
+  static bool isKeywordsPath(String? relativePath, {String? workspaceLabel}) {
     if (relativePath == null || relativePath.isEmpty) return false;
-    return relativePath.replaceAll('\\', '/') == CodingNovelKeywords.relativePath;
+    final path = relativePath.replaceAll('\\', '/');
+    if (path == CodingNovelKeywords.relativePath) return true;
+    final label = workspaceLabel?.replaceAll('\\', '/').trim() ?? '';
+    if (label.isEmpty) return false;
+    return path == '$label/${CodingNovelKeywords.relativePath}';
   }
 
   /// 小説 WS かつキーワードペインを出すか。

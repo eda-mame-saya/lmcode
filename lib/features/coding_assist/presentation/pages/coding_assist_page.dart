@@ -34,6 +34,7 @@ import '../../domain/coding_agent_flow.dart';
 import '../../domain/coding_image_prompt.dart';
 import '../../domain/coding_agent_progress.dart';
 import '../../domain/coding_pattern.dart';
+import '../../domain/coding_platformio.dart';
 import '../../domain/coding_retrieve_policy.dart';
 import '../../domain/coding_screen_design_card.dart';
 import '../../domain/coding_dart_definition.dart';
@@ -57,12 +58,14 @@ import '../../domain/coding_ui_font_sizes.dart';
 import '../../domain/coding_unsaved_editor.dart';
 import '../../domain/coding_widget_wrapper.dart';
 import '../../domain/coding_workspace_kind.dart';
+import '../../domain/coding_workspace_session.dart';
 import '../../domain/coding_workspace_search.dart';
 import '../../domain/entities/coding_assist_entities.dart';
 import '../bloc/coding_assist_bloc.dart';
 import '../coding_symbol_gateway.dart';
 import '../coding_tab_editors.dart';
 import '../prompt/coding_assist_prompts.dart';
+import '../widget/coding_clangd_lsp.dart';
 import '../widget/coding_dart_completion.dart';
 import '../widget/coding_swift_lsp.dart';
 import '../widget/coding_dart_definition_balloon.dart';
@@ -226,11 +229,14 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
   final _editorPaneKey = GlobalKey<_EditorPaneState>();
   final _dartLsp = CodingDartLspController();
   final _swiftLsp = CodingSwiftLspController();
+  final _clangdLsp = CodingClangdLspController();
+  String? _clangdRoot;
   late final CodingSymbolGateway _symbolGateway = CodingSymbolGateway(
     dart: _dartLsp,
     swift: _swiftLsp,
   );
-  String? _lspBoundWorkspace;
+  String? _lspDartKey;
+  String? _lspSwiftKey;
   List<CustomLlmModel> _customModels = const [];
   bool _applyingEditorText = false;
   bool _agentCollapsed = false;
@@ -253,6 +259,7 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
     _loadCustomModels();
     _dartLsp.addListener(_onDartLspChanged);
     _swiftLsp.addListener(_onDartLspChanged);
+    _clangdLsp.addListener(_onDartLspChanged);
   }
 
   @override
@@ -296,15 +303,13 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
     final state = context.read<CodingAssistBloc>().state;
     final sel = controller.selection;
     final text = controller.text;
-    final novelTxt = state.index?.kind == CodingWorkspaceKind.novel &&
+    final novelTxt =
+        state.index?.kind == CodingWorkspaceKind.novel &&
         p.extension(path).toLowerCase() == '.txt';
     final String next;
     if (novelTxt) {
       next = sel.isCollapsed
-          ? CodingNovelFormatter.format(
-              text,
-              settings: state.novelSettings,
-            )
+          ? CodingNovelFormatter.format(text, settings: state.novelSettings)
           : CodingNovelFormatter.format(
               text,
               settings: state.novelSettings,
@@ -339,26 +344,94 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
     if (mounted) setState(() {});
   }
 
+  String _languageServerKey(CodingAssistState state) {
+    final kind = state.index?.kind;
+    final folders = state.workspaceFolders;
+    if (kind == CodingWorkspaceKind.flutter) {
+      final roots = folders.isEmpty
+          ? [if ((state.workspaceRoot ?? '').isNotEmpty) state.workspaceRoot!]
+          : [
+              for (final folder in folders)
+                if (folder.kind == CodingWorkspaceKind.flutter) folder.rootPath,
+            ];
+      return 'dart:${roots.join('\n')}';
+    }
+    if (kind == CodingWorkspaceKind.swiftXcode) {
+      return 'swift:${state.workspaceRoot ?? ''}';
+    }
+    if (kind == CodingWorkspaceKind.platformio) {
+      return 'clang:${state.workspaceRoot ?? ''}';
+    }
+    return '';
+  }
+
   Future<void> _syncDartLsp(CodingAssistState state) async {
+    _symbolGateway.resolveAbsolute = (workspacePath) =>
+        CodingWorkspaceSession.absolutePath(
+          folders: state.workspaceFolders,
+          fallbackRoot: state.workspaceRoot,
+          workspacePath: workspacePath,
+        );
     final root = state.workspaceRoot?.trim();
-    if (root == null || root.isEmpty) {
-      if (_lspBoundWorkspace != null) {
-        _lspBoundWorkspace = null;
+    final key = root == null || root.isEmpty ? '' : _languageServerKey(state);
+    final dartKey = key.startsWith('dart:') ? key : '';
+    final swiftKey = key.startsWith('swift:') ? key : '';
+    if (_lspDartKey == dartKey && _lspSwiftKey == swiftKey) {
+      await _syncClangd(state);
+      return;
+    }
+    final previousDart = _lspDartKey;
+    final previousSwift = _lspSwiftKey;
+    _lspDartKey = dartKey;
+    _lspSwiftKey = swiftKey;
+    if (dartKey.isEmpty) {
+      if (previousDart != null && previousDart.isNotEmpty) {
         await _dartLsp.detach();
+      }
+    } else if (previousDart != dartKey) {
+      final settings = await getIt<GetConnectionSettings>()();
+      if (!mounted) return;
+      final list = dartKey
+          .substring(5)
+          .split('\n')
+          .where((e) => e.isNotEmpty)
+          .toList();
+      if (list.isEmpty) {
+        await _dartLsp.detach();
+      } else {
+        await _dartLsp.attachWorkspace(
+          workspaceRoot: list.first,
+          analysisRoots: list,
+          dartSdkPathSetting: settings.dartSdkPath,
+        );
+      }
+    }
+    if (!mounted) return;
+    if (swiftKey.isEmpty) {
+      if (previousSwift != null && previousSwift.isNotEmpty) {
         await _swiftLsp.detach();
+      }
+    } else if (previousSwift != swiftKey) {
+      await _swiftLsp.attachWorkspace(workspaceRoot: root!);
+    }
+    if (!mounted) return;
+    await _syncClangd(state);
+  }
+
+  Future<void> _syncClangd(CodingAssistState state) async {
+    final root = state.workspaceRoot?.trim() ?? '';
+    final platformio =
+        state.index?.kind == CodingWorkspaceKind.platformio && root.isNotEmpty;
+    if (!platformio) {
+      if (_clangdRoot != null) {
+        _clangdRoot = null;
+        await _clangdLsp.detach();
       }
       return;
     }
-    if (_lspBoundWorkspace == root) return;
-    _lspBoundWorkspace = root;
-    final settings = await getIt<GetConnectionSettings>()();
-    if (!mounted) return;
-    await _dartLsp.attachWorkspace(
-      workspaceRoot: root,
-      dartSdkPathSetting: settings.dartSdkPath,
-    );
-    if (!mounted) return;
-    await _swiftLsp.attachWorkspace(workspaceRoot: root);
+    if (_clangdRoot == root && _clangdLsp.attachedRoot == root) return;
+    _clangdRoot = root;
+    await _clangdLsp.attachWorkspace(workspaceRoot: root);
   }
 
   void _onEditorSelectionChanged() {
@@ -374,7 +447,8 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
     await context.push<bool>(AppRoutes.apiKeys);
     if (!mounted) return;
     // S11 でモデル／SDK が変わっている可能性があるので戻ったら再同期する。
-    _lspBoundWorkspace = null;
+    _lspDartKey = null;
+    _lspSwiftKey = null;
     await _loadCustomModels();
     if (!context.mounted) return;
     context.read<CodingAssistBloc>().add(const CodingAssistStarted());
@@ -397,6 +471,8 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
     _dartLsp.dispose();
     _swiftLsp.removeListener(_onDartLspChanged);
     _swiftLsp.dispose();
+    _clangdLsp.removeListener(_onDartLspChanged);
+    _clangdLsp.dispose();
     _draftController.dispose();
     _tabs.dispose();
     super.dispose();
@@ -737,6 +813,16 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
   }
 
   Future<void> _pickFolder(BuildContext context) async {
+    final bloc = context.read<CodingAssistBloc>();
+    if (bloc.state.workspaceRoot != null) {
+      final ok = await showBrandConfirmDialog(
+        context: context,
+        title: 'フォルダを開く',
+        message: '開いているフォルダを閉じて、選んだフォルダだけを開きます',
+        confirmLabel: '開く',
+      );
+      if (!ok || !context.mounted) return;
+    }
     final path = await FilePicker.getDirectoryPath(
       dialogTitle: 'プロジェクトフォルダを選択',
     );
@@ -746,7 +832,27 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
     );
   }
 
+  Future<void> _pickAdditionalFolder(BuildContext context) async {
+    final path = await FilePicker.getDirectoryPath(
+      dialogTitle: 'プロジェクトフォルダを追加',
+    );
+    if (path == null || !context.mounted) return;
+    context.read<CodingAssistBloc>().add(
+      CodingAssistAddWorkspaceFolderRequested(path),
+    );
+  }
+
   Future<void> _pickNovelFolder(BuildContext context) async {
+    final bloc = context.read<CodingAssistBloc>();
+    if (bloc.state.workspaceRoot != null) {
+      final ok = await showBrandConfirmDialog(
+        context: context,
+        title: '小説ワークスペースを開く',
+        message: '開いているフォルダを閉じて、選んだフォルダだけを開きます',
+        confirmLabel: '開く',
+      );
+      if (!ok || !context.mounted) return;
+    }
     final path = await FilePicker.getDirectoryPath(
       dialogTitle: '小説ワークスペースのフォルダを選択',
     );
@@ -831,7 +937,8 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
           p.revealOffset != c.revealOffset ||
           p.revealLength != c.revealLength ||
           p.treeRevealPath != c.treeRevealPath ||
-          p.workspaceRoot != c.workspaceRoot,
+          p.workspaceRoot != c.workspaceRoot ||
+          _languageServerKey(p) != _languageServerKey(c),
       listener: (context, state) {
         if (state.treeRevealPath != null && _leftMenuCollapsed) {
           setState(() => _leftMenuCollapsed = false);
@@ -914,8 +1021,8 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
                               builder: (context, constraints) {
                                 final showKeywords =
                                     CodingNovelKeywords.paneVisible(
-                                  state.index?.kind,
-                                );
+                                      state.index?.kind,
+                                    );
                                 final maxAgent = (_agentWidthMax).clamp(
                                   _agentWidthMin,
                                   constraints.maxWidth * 0.55,
@@ -933,18 +1040,23 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
                                 final keywordsW = !showKeywords
                                     ? 0.0
                                     : (_keywordsCollapsed
-                                        ? _keywordsCollapsedWidth
-                                        : _keywordsWidth.clamp(
-                                            _keywordsWidthMin,
-                                            maxKeywords,
-                                          ));
+                                          ? _keywordsCollapsedWidth
+                                          : _keywordsWidth.clamp(
+                                              _keywordsWidthMin,
+                                              maxKeywords,
+                                            ));
+                                final keywordLabel =
+                                    state.workspaceFolders.length > 1
+                                    ? state.workspaceFolders.first.label
+                                    : null;
                                 final keywordsContent =
                                     state.openTabs
                                         .where(
                                           (t) =>
                                               CodingNovelKeywords.isKeywordsPath(
-                                            t.relativePath,
-                                          ),
+                                                t.relativePath,
+                                                workspaceLabel: keywordLabel,
+                                              ),
                                         )
                                         .map((t) => t.content)
                                         .firstOrNull ??
@@ -966,19 +1078,29 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
                                           : _LeftMenuPane(
                                               key: _leftMenuKey,
                                               state: state,
-                                              onOpenRecent: (path) => context
+                                              onOpenRecent: (recent) => context
                                                   .read<CodingAssistBloc>()
                                                   .add(
-                                                    CodingAssistOpenWorkspaceRequested(
-                                                      path,
-                                                    ),
+                                                    recent.roots.length <= 1
+                                                        ? CodingAssistOpenWorkspaceRequested(
+                                                            recent.anchor,
+                                                          )
+                                                        : CodingAssistOpenWorkspaceSetRequested(
+                                                            recent.roots,
+                                                          ),
+                                                  ),
+                                              onAddFolder: () =>
+                                                  _pickAdditionalFolder(
+                                                    context,
                                                   ),
                                               onOpenFolder: () =>
                                                   _pickFolder(context),
                                               onOpenNovelFolder: () =>
                                                   _pickNovelFolder(context),
                                               onCreateFlutterProject: () =>
-                                                  _createFlutterProject(context),
+                                                  _createFlutterProject(
+                                                    context,
+                                                  ),
                                               onCollapse: () => setState(
                                                 () => _leftMenuCollapsed = true,
                                               ),
@@ -993,6 +1115,7 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
                                         findController: _findController,
                                         dartLsp: _dartLsp,
                                         swiftLsp: _swiftLsp,
+                                        clangdLsp: _clangdLsp,
                                         minimapCollapsed: _minimapCollapsed,
                                         onToggleMinimap: () => setState(
                                           () => _minimapCollapsed =
@@ -1036,9 +1159,9 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
                                             setState(() {
                                               _keywordsWidth =
                                                   (_keywordsWidth - dx).clamp(
-                                                _keywordsWidthMin,
-                                                maxKeywords,
-                                              );
+                                                    _keywordsWidthMin,
+                                                    maxKeywords,
+                                                  );
                                             });
                                           },
                                         )
@@ -1133,6 +1256,8 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
                       swiftLspStatus: _swiftLsp.statusMessage,
                       dartServerRunning: _dartLsp.isReady,
                       swiftServerRunning: _swiftLsp.isReady,
+                      clangdLspStatus: _clangdLsp.statusMessage,
+                      clangdServerRunning: _clangdLsp.isReady,
                       swiftSchemes: _swiftLsp.schemes,
                       swiftScheme: _swiftLsp.selectedScheme,
                       onSelectSwiftScheme: (scheme) {

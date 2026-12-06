@@ -14,6 +14,7 @@ import '../../domain/coding_prompt_action.dart';
 import '../../domain/coding_screen_design_card.dart';
 import '../../domain/coding_ui_font_sizes.dart';
 import '../../domain/coding_workspace_scan.dart';
+import '../../domain/coding_workspace_session.dart';
 import '../../domain/entities/coding_assist_entities.dart';
 
 final class CodingAssistState extends Equatable {
@@ -44,6 +45,7 @@ final class CodingAssistState extends Equatable {
     this.promptFavorites = const [],
     this.appliedPromptActions = const [],
     this.recentWorkspaces = const [],
+    this.workspaceFolders = const [],
     this.folderExpansion,
     this.threadSummaries = const [],
     this.workspaceRoot,
@@ -142,7 +144,10 @@ final class CodingAssistState extends Equatable {
 
   /// 送信前に適用中のプロンプト補助（押した順）。送信ボタンで本文へ重ねる。
   final List<CodingPromptAction> appliedPromptActions;
-  final List<String> recentWorkspaces;
+  final List<CodingRecentWorkspace> recentWorkspaces;
+
+  /// 追加順。先頭がアンカー。未選択のときは空。
+  final List<CodingWorkspaceFolder> workspaceFolders;
 
   /// 開いているワークスペースのフォルダ展開記録。null は未記録（既定展開）。
   final Map<String, bool>? folderExpansion;
@@ -345,7 +350,8 @@ final class CodingAssistState extends Equatable {
     List<CodingPromptAction>? promptFavorites,
     List<CodingPromptAction>? appliedPromptActions,
     bool clearAppliedPromptActions = false,
-    List<String>? recentWorkspaces,
+    List<CodingRecentWorkspace>? recentWorkspaces,
+    List<CodingWorkspaceFolder>? workspaceFolders,
     Map<String, bool>? folderExpansion,
     bool clearFolderExpansion = false,
     List<CodingThreadSummary>? threadSummaries,
@@ -439,6 +445,9 @@ final class CodingAssistState extends Equatable {
           ? const []
           : (appliedPromptActions ?? this.appliedPromptActions),
       recentWorkspaces: recentWorkspaces ?? this.recentWorkspaces,
+      workspaceFolders: clearWorkspace
+          ? const []
+          : (workspaceFolders ?? this.workspaceFolders),
       folderExpansion: clearFolderExpansion
           ? null
           : (folderExpansion ?? this.folderExpansion),
@@ -554,6 +563,10 @@ final class CodingAssistState extends Equatable {
     promptFavorites,
     appliedPromptActions,
     recentWorkspaces,
+    workspaceFolders.map(
+      (f) =>
+          '${f.rootPath}|${f.label}|${f.kind.name}|${f.gitBranch}|${f.index.relativeFiles.length}',
+    ),
     _folderExpansionProp(folderExpansion),
     threadSummaries.map((s) => '${s.id}:${s.updatedAt.toIso8601String()}'),
     workspaceRoot,

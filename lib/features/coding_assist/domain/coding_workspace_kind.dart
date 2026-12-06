@@ -25,6 +25,9 @@ enum CodingWorkspaceKind {
   /// Android（Java / Kotlin）。`settings.gradle(.kts)` / `AndroidManifest.xml` 等。
   android,
 
+  /// ルート直下の `platformio.ini`。
+  platformio,
+
   /// `pyproject.toml` / `requirements.txt` / `setup.py` / `Pipfile` がある。
   python,
 
@@ -59,7 +62,7 @@ abstract final class CodingWorkspaceKindDetect {
   };
 
   /// 索引のパス一覧から判定。`pubspec.yaml` があれば Flutter 優先（`ios/` 同梱対策）。
-  /// 優先順: novel（`.lmcode-novel`）→ Flutter → Swift/Xcode → React → Android → Python → generic。
+  /// 優先順: novel（`.lmcode-novel`）→ Flutter → Swift/Xcode → React → Android → PlatformIO → Python → generic。
   static CodingWorkspaceKind fromLists({
     required List<String> relativeFiles,
     required List<String> relativeDirectories,
@@ -89,6 +92,9 @@ abstract final class CodingWorkspaceKindDetect {
     }
     if (_looksLikeAndroid(relativeFiles)) {
       return CodingWorkspaceKind.android;
+    }
+    if (relativeFiles.contains('platformio.ini')) {
+      return CodingWorkspaceKind.platformio;
     }
     for (final marker in _pythonRootMarkers) {
       if (relativeFiles.contains(marker)) {
@@ -146,6 +152,7 @@ abstract final class CodingWorkspaceKindDetect {
     var hasRootBuildGradle = false;
     var hasRootKtJava = false;
     var hasNovelMarker = false;
+    var hasPlatformioIni = false;
     try {
       await for (final entity in root.list(followLinks: false)) {
         final name = p.basename(entity.path);
@@ -182,6 +189,8 @@ abstract final class CodingWorkspaceKindDetect {
         } else if (entity is File &&
             (name.endsWith('.kt') || name.endsWith('.java'))) {
           hasRootKtJava = true;
+        } else if (entity is File && name == 'platformio.ini') {
+          hasPlatformioIni = true;
         } else if (entity is File && _pythonRootMarkers.contains(name)) {
           hasPythonMarker = true;
         } else if (entity is File && name.endsWith('.py')) {
@@ -203,6 +212,7 @@ abstract final class CodingWorkspaceKindDetect {
     if (hasAndroidMarker || (hasRootBuildGradle && hasRootKtJava)) {
       return CodingWorkspaceKind.android;
     }
+    if (hasPlatformioIni) return CodingWorkspaceKind.platformio;
     if (hasPythonMarker || hasRootPy) return CodingWorkspaceKind.python;
     return CodingWorkspaceKind.generic;
   }
@@ -230,6 +240,7 @@ abstract final class CodingWorkspaceKindDetect {
     CodingWorkspaceKind.swiftXcode => 'Xcode / Swift',
     CodingWorkspaceKind.react => 'React',
     CodingWorkspaceKind.android => 'Android (Java/Kotlin)',
+    CodingWorkspaceKind.platformio => 'PlatformIO (C/C++)',
     CodingWorkspaceKind.python => 'Python',
     CodingWorkspaceKind.novel => '小説',
     CodingWorkspaceKind.generic => '汎用',
@@ -260,6 +271,7 @@ Flutter の回帰テスト（Flutter ワークスペースで、Dart の振る�
         CodingWorkspaceKind.swiftXcode => CodingCustomPromptId.systemSwiftXcode,
         CodingWorkspaceKind.react => CodingCustomPromptId.systemReact,
         CodingWorkspaceKind.android => CodingCustomPromptId.systemAndroid,
+        CodingWorkspaceKind.platformio => CodingCustomPromptId.systemPlatformio,
         CodingWorkspaceKind.python => CodingCustomPromptId.systemPython,
         CodingWorkspaceKind.novel => CodingCustomPromptId.systemNovel,
         CodingWorkspaceKind.generic => CodingCustomPromptId.systemGeneric,
@@ -366,6 +378,13 @@ ${CodingPromptPriority.selfCheck(CodingPatchPrompt.checkItems(), when: 'Patch �
       updateFile: 'app/src/main/java/com/example/MainActivity.kt',
       layoutHint: '既存の app/src 配下。lib/ や features/ の Dart 配置は使わない',
       bareName: 'MainActivity.kt',
+      usesFlutterTests: false,
+    ),
+    CodingWorkspaceKind.platformio => const CodingWorkspacePathSamples(
+      addFile: 'src/main.cpp',
+      updateFile: 'src/main.cpp',
+      layoutHint: '既存の src／include／lib の並び。Dart の lib/ や test/ は使わない',
+      bareName: 'main.cpp',
       usesFlutterTests: false,
     ),
     CodingWorkspaceKind.python => const CodingWorkspacePathSamples(
@@ -497,6 +516,20 @@ ${CodingPromptPriority.selfCheck(CodingPatchPrompt.checkItems(), when: 'Patch �
                 '- ルートの README.md / settings.gradle(.kts) / build.gradle(.kts) / gradle.properties も対象。無いと決めつけない\n'
                 '- 優先候補: AndroidManifest.xml、app/src/**、*.kt／*.java、app/build.gradle(.kts)\n'
                 '- .gradle / build / .cxx は除外済みのことが多い',
+          ),
+        CodingWorkspaceKind.platformio => _promptBody(
+            roleLine:
+                'あなたは PlatformIO（C/C++）開発向けのローカル・コーディングアシスタントです。'
+                'ビルド・書き込み・シリアルモニタはアプリのターミナルが実行します。',
+            listDirExample: 'src',
+            readFileExample: 'src/main.cpp',
+            grepPathExample: 'src',
+            updateFileExample: 'src/main.cpp',
+            pathNotes:
+                '- ルートの README.md / platformio.ini も対象。無いと決めつけない\n'
+                '- 優先候補: platformio.ini、src/**、include/**、lib/**\n'
+                '- .pio はビルド成果物。編集しない\n'
+                '- Dart の lib/ や test/ の配置は使わない',
           ),
         CodingWorkspaceKind.python => _promptBody(
             roleLine:

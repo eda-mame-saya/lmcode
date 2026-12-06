@@ -36,6 +36,11 @@ abstract final class CodingCustomPromptDefaults {
           CodingWorkspaceKind.python,
           applyCustom: false,
         );
+      case CodingCustomPromptId.systemPlatformio:
+        return CodingWorkspaceKindDetect.systemPrompt(
+          CodingWorkspaceKind.platformio,
+          applyCustom: false,
+        );
       case CodingCustomPromptId.systemGeneric:
         return CodingWorkspaceKindDetect.systemPrompt(
           CodingWorkspaceKind.generic,
@@ -163,6 +168,7 @@ abstract final class CodingCustomPromptDefaults {
           CodingCustomPromptId.systemReact ||
           CodingCustomPromptId.systemAndroid ||
           CodingCustomPromptId.systemPython ||
+          CodingCustomPromptId.systemPlatformio ||
           CodingCustomPromptId.systemGeneric ||
           CodingCustomPromptId.systemNovel ||
           CodingCustomPromptId.symbolTools ||

@@ -15,6 +15,9 @@ enum CodingCustomPromptId {
   /// Python 用 system。
   systemPython,
 
+  /// PlatformIO（C/C++）用 system。
+  systemPlatformio,
+
   /// 汎用 system。
   systemGeneric,
 
@@ -96,6 +99,7 @@ enum CodingCustomPromptId {
         systemReact ||
         systemAndroid ||
         systemPython ||
+        systemPlatformio ||
         systemGeneric ||
         systemNovel ||
         symbolTools ||
@@ -131,6 +135,7 @@ enum CodingCustomPromptId {
         systemReact => 'System（React）',
         systemAndroid => 'System（Android）',
         systemPython => 'System（Python）',
+        systemPlatformio => 'System（PlatformIO）',
         systemGeneric => 'System（汎用）',
         systemNovel => 'System（小説）',
         symbolTools => 'シンボル探索ツール',
@@ -163,6 +168,7 @@ enum CodingCustomPromptId {
         systemReact ||
         systemAndroid ||
         systemPython ||
+        systemPlatformio ||
         systemGeneric ||
         systemNovel =>
           'Agent の system 役割・ツール／Patch 形式。ワークスペース種別に応じて選ばれる。',

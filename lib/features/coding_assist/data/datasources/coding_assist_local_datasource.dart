@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 import '../../../drive/domain/drive_system_folders.dart';
 import '../../domain/coding_folder_expansion.dart';
+import '../../domain/coding_workspace_session.dart';
 import '../../domain/entities/coding_assist_entities.dart';
 
 /// 直近ワークスペース・フォルダ展開・会話スレッド。
@@ -126,22 +127,39 @@ class CodingAssistLocalDataSource {
     return kept;
   }
 
-  Future<List<String>> listRecentWorkspaces() async {
+  Future<List<CodingRecentWorkspace>> listRecentWorkspaces() async {
     final root = await _ensureRoot();
     final map = await _readIndexMap(root.path);
     final recent = map['recentWorkspaces'];
-    final out = <String>[];
+    final out = <CodingRecentWorkspace>[];
     if (recent is List) {
       for (final item in recent) {
-        if (item is Map) {
-          final path = '${item['rootPath'] ?? ''}'.trim();
-          if (path.isNotEmpty) out.add(path);
-        } else if (item is String && item.trim().isNotEmpty) {
-          out.add(item.trim());
-        }
+        final parsed = _parseRecentWorkspace(item);
+        if (parsed != null) out.add(parsed);
       }
     }
     return out;
+  }
+
+  CodingRecentWorkspace? _parseRecentWorkspace(Object? item) {
+    if (item is String && item.trim().isNotEmpty) {
+      return CodingRecentWorkspace(roots: [item.trim()]);
+    }
+    if (item is! Map) return null;
+    final opened = DateTime.tryParse('${item['lastOpenedAt'] ?? ''}');
+    final rootsRaw = item['roots'];
+    if (rootsRaw is List) {
+      final roots = <String>[
+        for (final raw in rootsRaw)
+          if ('$raw'.trim().isNotEmpty) '$raw'.trim(),
+      ];
+      if (roots.isNotEmpty) {
+        return CodingRecentWorkspace(roots: roots, lastOpenedAt: opened);
+      }
+    }
+    final path = '${item['rootPath'] ?? ''}'.trim();
+    if (path.isEmpty) return null;
+    return CodingRecentWorkspace(roots: [path], lastOpenedAt: opened);
   }
 
   Future<CodingThread?> loadThread(String id) async {
@@ -233,22 +251,45 @@ class CodingAssistLocalDataSource {
     }
   }
 
-  Future<void> rememberWorkspace(String workspaceRoot) async {
+  Future<void> rememberWorkspace(String workspaceRoot) {
+    return rememberWorkspaceRoots([workspaceRoot]);
+  }
+
+  Future<void> rememberWorkspaceRoots(List<String> roots) async {
+    final cleaned = <String>[
+      for (final raw in roots)
+        if (raw.trim().isNotEmpty) p.normalize(raw.trim()),
+    ];
+    if (cleaned.isEmpty) return;
+    final limited = cleaned.take(CodingWorkspaceSession.maxFolders).toList();
     final root = await _ensureRoot();
     final map = await _readIndexMap(root.path);
-    final path = workspaceRoot.trim();
-    if (path.isEmpty) return;
+    final fresh = CodingRecentWorkspace(
+      roots: limited,
+      lastOpenedAt: DateTime.now(),
+    );
     final existing = await listRecentWorkspaces();
-    final next = [path, ...existing.where((e) => e != path)].take(8).toList();
+    final next = [
+      fresh,
+      ...existing.where((e) => e.id != fresh.id),
+    ].take(8).toList();
     map['recentWorkspaces'] = [
-      for (final r in next)
-        {
-          'rootPath': r,
-          'displayName': p.basename(r),
-          'lastOpenedAt': DateTime.now().toIso8601String(),
-        },
+      for (final item in next) _recentToJson(item, fresh.lastOpenedAt),
     ];
     await _writeIndexMap(root.path, map);
+  }
+
+  Map<String, Object> _recentToJson(
+    CodingRecentWorkspace item,
+    DateTime? openedOverride,
+  ) {
+    final opened = item.lastOpenedAt ?? openedOverride ?? DateTime.now();
+    return {
+      'roots': item.roots,
+      'rootPath': item.anchor,
+      'displayName': item.title,
+      'lastOpenedAt': opened.toIso8601String(),
+    };
   }
 
   Future<void> removeRecentWorkspace(String workspaceRoot) async {
@@ -257,14 +298,9 @@ class CodingAssistLocalDataSource {
     final path = workspaceRoot.trim();
     if (path.isEmpty) return;
     final existing = await listRecentWorkspaces();
-    final next = existing.where((e) => e != path).toList();
+    final next = existing.where((e) => !e.matches(path)).toList();
     map['recentWorkspaces'] = [
-      for (final r in next)
-        {
-          'rootPath': r,
-          'displayName': p.basename(r),
-          'lastOpenedAt': DateTime.now().toIso8601String(),
-        },
+      for (final item in next) _recentToJson(item, item.lastOpenedAt),
     ];
     await _writeIndexMap(root.path, map);
   }

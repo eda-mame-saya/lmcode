@@ -32,6 +32,7 @@ class CodingDartLspController extends ChangeNotifier
   CodingLspSymbolIndex? _symbols;
   String? _status;
   String? _workspaceRoot;
+  String? _attachKey;
   bool _disposed = false;
   final _docVersions = <String, int>{};
   final _openUris = <String>{};
@@ -53,17 +54,25 @@ class CodingDartLspController extends ChangeNotifier
   Future<void> attachWorkspace({
     required String workspaceRoot,
     required String? dartSdkPathSetting,
+    List<String> analysisRoots = const [],
   }) async {
     final root = workspaceRoot.trim();
     if (root.isEmpty) {
       await detach();
       return;
     }
-    if (_workspaceRoot == root && isReady) return;
+    final roots = analysisRoots
+        .map((path) => path.trim())
+        .where((path) => path.isNotEmpty)
+        .toList();
+    if (roots.isEmpty) roots.add(root);
+    final rootKey = roots.join('\n');
+    if (_attachKey == rootKey && isReady) return;
 
     await detach();
     if (_disposed) return;
-    _workspaceRoot = root;
+    _workspaceRoot = roots.first;
+    _attachKey = rootKey;
     _setStatus('Dart補完: SDK を解決中…');
 
     final dartBin = await DartSdkResolver.resolveDartExecutable(
@@ -79,7 +88,8 @@ class CodingDartLspController extends ChangeNotifier
     try {
       await client.start(
         executable: dartBin,
-        workspaceRoot: root,
+        workspaceRoot: roots.first,
+        analysisRoots: roots,
         snippetSupport: true,
       );
       if (_disposed) {
@@ -89,7 +99,7 @@ class CodingDartLspController extends ChangeNotifier
       _client = client;
       _symbols = CodingLspSymbolIndex(
         client: client,
-        workspaceRoot: root,
+        workspaceRoot: roots.first,
         syncDocument: syncDocument,
       );
       _setStatus('Dart補完: 準備完了');
@@ -110,6 +120,7 @@ class CodingDartLspController extends ChangeNotifier
     _client = null;
     _symbols = null;
     _workspaceRoot = null;
+    _attachKey = null;
     if (client != null) {
       await client.stop();
     }
@@ -259,11 +270,15 @@ class CodingDartLspPromptsBuilder implements CodeAutocompletePromptsBuilder {
     required this.onNotifierReady,
     required this.editingValue,
     this.pathSuffix = '.dart',
+    this.acceptsPath,
   });
 
   final CodingLspCompletionSource lsp;
   final String absolutePath;
   final String pathSuffix;
+
+  /// 指定したときは [pathSuffix] の代わりに使う（C/C++ の複数拡張子）。
+  final bool Function(String absolutePath)? acceptsPath;
   String fullText;
 
   /// LSP 応答時点のエディタ状態。依頼時と入力位置が変わっていたら結果を捨てる。
@@ -292,7 +307,10 @@ class CodingDartLspPromptsBuilder implements CodeAutocompletePromptsBuilder {
     CodeLineSelection selection,
   ) {
     if (!lsp.isReady) return null;
-    if (!absolutePath.toLowerCase().endsWith(pathSuffix)) return null;
+    final accepted = acceptsPath != null
+        ? acceptsPath!(absolutePath)
+        : absolutePath.toLowerCase().endsWith(pathSuffix);
+    if (!accepted) return null;
     if (!selection.isCollapsed) return null;
 
     final parsed = _parsePrefix(codeLine.text, selection.extentOffset);

@@ -164,6 +164,7 @@ class _LeftMenuPane extends StatefulWidget {
     super.key,
     required this.state,
     required this.onOpenRecent,
+    required this.onAddFolder,
     required this.onOpenFolder,
     required this.onOpenNovelFolder,
     required this.onCreateFlutterProject,
@@ -171,7 +172,8 @@ class _LeftMenuPane extends StatefulWidget {
   });
 
   final CodingAssistState state;
-  final ValueChanged<String> onOpenRecent;
+  final ValueChanged<CodingRecentWorkspace> onOpenRecent;
+  final VoidCallback onAddFolder;
   final VoidCallback onOpenFolder;
   final VoidCallback onOpenNovelFolder;
   final VoidCallback onCreateFlutterProject;
@@ -324,6 +326,14 @@ class _LeftMenuPaneState extends State<_LeftMenuPane> {
       _selectedPath = active;
       _selectedIsDirectory = false;
     }
+    final folderChanged =
+        _folderSignature(oldWidget.state) != _folderSignature(widget.state);
+    if (folderChanged &&
+        oldWidget.state.workspaceRoot == widget.state.workspaceRoot) {
+      _disposeDirControllers();
+      _selectedPath = null;
+      _selectedIsDirectory = false;
+    }
     if (oldWidget.state.workspaceRoot != widget.state.workspaceRoot) {
       _emitExpansion(oldWidget.state.workspaceRoot);
       _searchHits = const [];
@@ -357,9 +367,13 @@ class _LeftMenuPaneState extends State<_LeftMenuPane> {
     });
   }
 
-  Future<void> _removeRecentWorkspace(String path) async {
+  String _folderSignature(CodingAssistState state) => state.workspaceFolders
+      .map((folder) => '${folder.rootPath}\t${folder.label}')
+      .join('\n');
+
+  Future<void> _removeRecentWorkspace(CodingRecentWorkspace recent) async {
     final bloc = context.read<CodingAssistBloc>();
-    bloc.add(CodingAssistRemoveRecentWorkspaceRequested(path));
+    bloc.add(CodingAssistRemoveRecentWorkspaceRequested(recent.id));
   }
 
   /// ショートカット ⌘N からも呼ぶ。名前ダイアログ付き。
@@ -481,6 +495,136 @@ class _LeftMenuPaneState extends State<_LeftMenuPane> {
     _runSearch();
   }
 
+  List<CodingFileTreeNode> _multiRootNodes(List<CodingWorkspaceFolder> folders) {
+    final files = <String>[];
+    final dirs = <String>[];
+    final unread = <String>[];
+    for (final folder in folders) {
+      String qualify(String path) =>
+          CodingWorkspaceSession.qualify(folders, folder, path);
+      files.addAll(folder.index.relativeFiles.map(qualify));
+      dirs.addAll(folder.index.relativeDirectories.map(qualify));
+      dirs.addAll(folder.index.relativeSkippedDirectories.map(qualify));
+      unread.addAll(folder.index.relativeUnreadableFiles.map(qualify));
+    }
+    final nodes = CodingFileTreeNode.fromRelativeFiles(
+      files,
+      relativeDirectories: dirs,
+      unreadableFiles: unread,
+    );
+    final roots = CodingFileTreeNode(
+      name: '',
+      relativePath: '',
+      isDirectory: true,
+      children: nodes,
+    );
+    roots.markWorkspaceRoots(folders.map((folder) => folder.label).toSet());
+    return nodes;
+  }
+
+  Future<CodingWorkspaceReplaceResult> _replaceAcrossFolders({
+    required String query,
+    required String replacement,
+  }) async {
+    final folders = widget.state.workspaceFolders;
+    final root = widget.state.workspaceRoot;
+    final overrides = <String, String>{
+      for (final tab in widget.state.openTabs) tab.relativePath: tab.content,
+    };
+    if (root == null) {
+      return const CodingWorkspaceReplaceResult(
+        filesChanged: 0,
+        occurrenceCount: 0,
+        updatedContents: {},
+      );
+    }
+    if (folders.length <= 1) {
+      return CodingWorkspaceSearch.replaceAll(
+        rootPath: root,
+        query: query,
+        replacement: replacement,
+        contentOverrides: overrides,
+        caseSensitive: _searchCaseSensitive,
+      );
+    }
+    var filesChanged = 0;
+    var occurrenceCount = 0;
+    final updated = <String, String>{};
+    final labels = [for (final folder in folders) folder.label];
+    for (final folder in folders) {
+      final local = <String, String>{};
+      for (final entry in overrides.entries) {
+        final owner =
+            CodingWorkspaceSession.owningLabel(labels, entry.key) ??
+            folders.first.label;
+        if (owner != folder.label) continue;
+        final inner = CodingWorkspaceSession.removePrefix(
+          folder.label,
+          entry.key,
+        );
+        if (inner.isEmpty) continue;
+        local[inner] = entry.value;
+      }
+      final result = await CodingWorkspaceSearch.replaceAll(
+        rootPath: folder.rootPath,
+        query: query,
+        replacement: replacement,
+        contentOverrides: local,
+        caseSensitive: _searchCaseSensitive,
+      );
+      filesChanged += result.filesChanged;
+      occurrenceCount += result.occurrenceCount;
+      for (final entry in result.updatedContents.entries) {
+        updated[CodingWorkspaceSession.qualify(folders, folder, entry.key)] =
+            entry.value;
+      }
+    }
+    return CodingWorkspaceReplaceResult(
+      filesChanged: filesChanged,
+      occurrenceCount: occurrenceCount,
+      updatedContents: updated,
+    );
+  }
+
+  Future<List<CodingSearchHit>> _searchAll(String query) async {
+    final folders = widget.state.workspaceFolders;
+    final root = widget.state.workspaceRoot;
+    if (folders.length <= 1) {
+      if (root == null) return const [];
+      return CodingWorkspaceSearch.search(
+        rootPath: root,
+        query: query,
+        caseSensitive: _searchCaseSensitive,
+      );
+    }
+    final hits = <CodingSearchHit>[];
+    for (final folder in folders) {
+      if (hits.length >= CodingWorkspaceSearch.maxHits) break;
+      final part = await CodingWorkspaceSearch.search(
+        rootPath: folder.rootPath,
+        query: query,
+        caseSensitive: _searchCaseSensitive,
+      );
+      for (final hit in part) {
+        if (hits.length >= CodingWorkspaceSearch.maxHits) break;
+        hits.add(
+          CodingSearchHit(
+            relativePath: CodingWorkspaceSession.qualify(
+              folders,
+              folder,
+              hit.relativePath,
+            ),
+            lineNumber: hit.lineNumber,
+            matchStart: hit.matchStart,
+            matchLength: hit.matchLength,
+            snippet: hit.snippet,
+          ),
+        );
+      }
+    }
+    return hits;
+  }
+
   Future<void> _runSearch() async {
     final root = widget.state.workspaceRoot;
     final query = _searchController.text.trim();
@@ -497,11 +641,7 @@ class _LeftMenuPaneState extends State<_LeftMenuPane> {
       _searchStatus = null;
     });
     try {
-      final hits = await CodingWorkspaceSearch.search(
-        rootPath: root,
-        query: query,
-        caseSensitive: _searchCaseSensitive,
-      );
+      final hits = await _searchAll(query);
       if (!mounted) return;
       setState(() {
         _searchHits = hits;
@@ -549,15 +689,9 @@ class _LeftMenuPaneState extends State<_LeftMenuPane> {
       _searchStatus = null;
     });
     try {
-      final overrides = <String, String>{
-        for (final tab in widget.state.openTabs) tab.relativePath: tab.content,
-      };
-      final result = await CodingWorkspaceSearch.replaceAll(
-        rootPath: root,
+      final result = await _replaceAcrossFolders(
         query: query,
         replacement: replacement,
-        contentOverrides: overrides,
-        caseSensitive: _searchCaseSensitive,
       );
       if (!mounted) return;
       if (result.updatedContents.isNotEmpty) {
@@ -565,11 +699,7 @@ class _LeftMenuPaneState extends State<_LeftMenuPane> {
           CodingAssistSyncTabContentsRequested(result.updatedContents),
         );
       }
-      final hits = await CodingWorkspaceSearch.search(
-        rootPath: root,
-        query: query,
-        caseSensitive: _searchCaseSensitive,
-      );
+      final hits = await _searchAll(query);
       if (!mounted) return;
       setState(() {
         _searchBusy = false;
@@ -698,34 +828,38 @@ class _LeftMenuPaneState extends State<_LeftMenuPane> {
           if (state.recentWorkspaces.isNotEmpty) ...[
             const SizedBox(height: 16),
             const Text('最近'),
-            for (final path in state.recentWorkspaces)
+            for (final recent in state.recentWorkspaces)
               ListTile(
                 dense: true,
-                title: Text(p.basename(path)),
+                title: Text(recent.title),
                 subtitle: Text(
-                  path,
+                  recent.subtitle,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-                onTap: () => widget.onOpenRecent(path),
+                onTap: () => widget.onOpenRecent(recent),
                 trailing: IconButton(
                   icon: const Icon(Icons.close, size: 18),
                   tooltip: '最近開いたフォルダから削除',
-                  onPressed: () => _removeRecentWorkspace(path),
+                  onPressed: () => _removeRecentWorkspace(recent),
                 ),
               ),
           ],
         ],
       );
     }
-    final nodes = CodingFileTreeNode.fromRelativeFiles(
-      index.relativeFiles,
-      relativeDirectories: [
-        ...index.relativeDirectories,
-        ...index.relativeSkippedDirectories,
-      ],
-      unreadableFiles: index.relativeUnreadableFiles,
-    );
+    final folders = state.workspaceFolders;
+    final multi = folders.length > 1;
+    final nodes = multi
+        ? _multiRootNodes(folders)
+        : CodingFileTreeNode.fromRelativeFiles(
+            index.relativeFiles,
+            relativeDirectories: [
+              ...index.relativeDirectories,
+              ...index.relativeSkippedDirectories,
+            ],
+            unreadableFiles: index.relativeUnreadableFiles,
+          );
     final scheme = Theme.of(context).colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -734,6 +868,7 @@ class _LeftMenuPaneState extends State<_LeftMenuPane> {
           padding: const EdgeInsets.fromLTRB(4, 4, 2, 2),
           child: DragTarget<_TreeDragPayload>(
             onWillAcceptWithDetails: (details) {
+              if (state.workspaceFolders.length > 1) return false;
               final src = details.data.relativePath;
               return src.isNotEmpty && p.dirname(src) != '.';
             },
@@ -761,14 +896,27 @@ class _LeftMenuPaneState extends State<_LeftMenuPane> {
                       child: Padding(
                         padding: const EdgeInsets.only(left: 6),
                         child: Text(
-                          '${index.rootLabel}'
-                          '（${CodingWorkspaceKindDetect.displayLabel(index.kind)}）',
+                          multi
+                              ? 'ワークスペース'
+                              : '${index.rootLabel}'
+                                    '（${CodingWorkspaceKindDetect.displayLabel(index.kind)}）',
                           style: const TextStyle(
                             fontWeight: FontWeight.w600,
                             fontSize: 13,
                           ),
                           overflow: TextOverflow.ellipsis,
                         ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'フォルダを追加',
+                      onPressed: widget.onAddFolder,
+                      icon: const Icon(Icons.library_add_outlined, size: 18),
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 28,
+                        minHeight: 28,
                       ),
                     ),
                     IconButton(
@@ -1156,6 +1304,24 @@ class _FileTreeNodeTile extends StatelessWidget {
   /// ファイル行とディレクトリ行を同じ高さにする。展開アイコンの既定余白より詰める。
   double get _rowHeight => (fontSize + 4).clamp(18.0, 28.0);
 
+  String _rowTitle(BuildContext context) {
+    if (!node.isWorkspaceRoot) return node.name;
+    final folders = context.read<CodingAssistBloc>().state.workspaceFolders;
+    final folder = folders
+        .where((item) => item.label == node.relativePath)
+        .firstOrNull;
+    if (folder == null) return node.name;
+    final base =
+        folders.isNotEmpty && folders.first.rootPath == folder.rootPath;
+    final branch = folder.gitBranch;
+    final note = [
+      CodingWorkspaceKindDetect.displayLabel(folder.kind),
+      if (base) 'ベース',
+      if (branch != null && branch.isNotEmpty) branch,
+    ].join('・');
+    return '${folder.label}（$note）';
+  }
+
   String get _dropTargetDir {
     if (node.isDirectory) return node.relativePath;
     final parent = p.dirname(node.relativePath);
@@ -1163,7 +1329,7 @@ class _FileTreeNodeTile extends StatelessWidget {
     return parent;
   }
 
-  bool _isInvalidDrop(_TreeDragPayload data) {
+  bool _isInvalidDrop(BuildContext context, _TreeDragPayload data) {
     final src = data.relativePath;
     final targetDir = _dropTargetDir;
     if (src == node.relativePath) return true;
@@ -1176,6 +1342,27 @@ class _FileTreeNodeTile extends StatelessWidget {
         (targetDir == src || targetDir.startsWith('$src/'))) {
       return true;
     }
+    final folders = context.read<CodingAssistBloc>().state.workspaceFolders;
+    if (folders.length > 1) {
+      final srcLoc = CodingWorkspaceSession.locate(
+        folders: folders,
+        workspacePath: src,
+      );
+      final destLoc = targetDir.isEmpty
+          ? null
+          : CodingWorkspaceSession.locate(
+              folders: folders,
+              workspacePath: targetDir,
+            );
+      if (srcLoc == null || (targetDir.isNotEmpty && destLoc == null)) {
+        return true;
+      }
+      if (destLoc != null &&
+          CodingWorkspaceSession.compareKey(srcLoc.rootPath) !=
+              CodingWorkspaceSession.compareKey(destLoc.rootPath)) {
+        return true;
+      }
+    }
     return false;
   }
 
@@ -1184,6 +1371,17 @@ class _FileTreeNodeTile extends StatelessWidget {
     Offset globalPosition,
   ) async {
     onSelect(node.relativePath, isDirectory: node.isDirectory);
+    final bloc = context.read<CodingAssistBloc>();
+    final folders = bloc.state.workspaceFolders;
+    final located = folders.length <= 1
+        ? null
+        : CodingWorkspaceSession.locate(
+            folders: folders,
+            workspacePath: node.relativePath,
+          );
+    final gitHere = folders.length <= 1
+        ? hasGit
+        : (located?.folder.gitBranch ?? '').isNotEmpty;
     final selected = await showMenu<String>(
       context: context,
       position: RelativeRect.fromLTRB(
@@ -1193,29 +1391,44 @@ class _FileTreeNodeTile extends StatelessWidget {
         globalPosition.dy,
       ),
       items: [
-        const PopupMenuItem(value: 'rename', child: Text('RENAME')),
-        const PopupMenuItem(value: 'delete', child: Text('DELETE')),
-        if (hasGit)
-          PopupMenuItem(
-            value: 'git_add',
-            child: Text(node.isDirectory ? 'Git Add（フォルダ）' : 'Git Add（ファイル）'),
+        if (node.isWorkspaceRoot)
+          const PopupMenuItem(
+            value: 'remove_folder',
+            child: Text('ワークスペースから外す'),
           ),
+        if (!node.isWorkspaceRoot) ...[
+          const PopupMenuItem(value: 'rename', child: Text('RENAME')),
+          const PopupMenuItem(value: 'delete', child: Text('DELETE')),
+          if (gitHere)
+            PopupMenuItem(
+              value: 'git_add',
+              child: Text(node.isDirectory ? 'Git Add（フォルダ）' : 'Git Add（ファイル）'),
+            ),
+        ],
         const PopupMenuItem(value: 'copy_name', child: Text('名前のコピー')),
         const PopupMenuItem(value: 'copy_path', child: Text('パスをコピー')),
-        if (node.isDirectory)
+        if (node.isDirectory && !node.isWorkspaceRoot) ...[
           const PopupMenuItem(
             value: 'copy_structure',
             child: Text('フォルダ構造をAgent貼り付け'),
           ),
-        if (node.isDirectory)
           const PopupMenuItem(
             value: 'attach_folder_files',
             child: Text('フォルダが持っているファイルを全てAgentに追加'),
           ),
+        ],
       ],
     );
     if (selected == null || !context.mounted) return;
-    final bloc = context.read<CodingAssistBloc>();
+    if (selected == 'remove_folder') {
+      final folder = bloc.state.workspaceFolders
+          .where((item) => item.label == node.relativePath)
+          .firstOrNull;
+      if (folder != null) {
+        bloc.add(CodingAssistRemoveWorkspaceFolderRequested(folder.rootPath));
+      }
+      return;
+    }
     if (selected == 'rename') {
       final name = await _promptCodingEntryName(
         context,
@@ -1303,6 +1516,14 @@ class _FileTreeNodeTile extends StatelessWidget {
       relativePath: node.relativePath,
       isDirectory: node.isDirectory,
     );
+    // ルート行は動かせない。中へのドロップは親の DragTarget が受ける。
+    if (node.isWorkspaceRoot) {
+      return GestureDetector(
+        onSecondaryTapDown: (details) =>
+            _showContextMenu(context, details.globalPosition),
+        child: child,
+      );
+    }
     // ExpansionTile 全体を Draggable で包まない（deactivate assertion 回避）
     return Draggable<_TreeDragPayload>(
       data: payload,
@@ -1333,7 +1554,8 @@ class _FileTreeNodeTile extends StatelessWidget {
     final rowHeight = _rowHeight;
 
     return DragTarget<_TreeDragPayload>(
-      onWillAcceptWithDetails: (details) => !_isInvalidDrop(details.data),
+      onWillAcceptWithDetails: (details) =>
+          !_isInvalidDrop(context, details.data),
       onAcceptWithDetails: (details) {
         context.read<CodingAssistBloc>().add(
           CodingAssistMovePathRequested(
@@ -1391,7 +1613,7 @@ class _FileTreeNodeTile extends StatelessWidget {
                           const SizedBox(width: 4),
                           Expanded(
                             child: Text(
-                              node.name,
+                              _rowTitle(context),
                               style: TextStyle(
                                 fontSize: fontSize,
                                 height: 1,
@@ -1463,7 +1685,7 @@ class _FileTreeNodeTile extends StatelessWidget {
                     child: Align(
                       alignment: Alignment.centerLeft,
                       child: Text(
-                        node.name,
+                        _rowTitle(context),
                         style: TextStyle(
                           fontSize: fontSize,
                           height: 1,

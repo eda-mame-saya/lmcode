@@ -20,6 +20,7 @@ import 'coding_symbol_index.dart';
 import 'coding_text_file.dart';
 import 'coding_url_fetch.dart';
 import 'coding_workspace_scan.dart';
+import 'coding_workspace_session.dart';
 
 /// 版付きライブラリ docs 取得。未設定なら tool は案内のみ返す。
 typedef CodingLibraryDocsFetch =
@@ -795,6 +796,7 @@ List<String> _sortedPaths(Iterable<String> paths) {
 final class CodingAgentTools {
   CodingAgentTools(
     this.rootPath, {
+    this.folders = const [],
     this.indexedFiles = const [],
     this.indexedDirectories = const [],
     this.rootLabel,
@@ -822,6 +824,9 @@ final class CodingAgentTools {
        readFailureLimit = readFailureLimit ?? 3;
 
   final String rootPath;
+
+  /// 2件以上のときだけ複数フォルダ解決を使う。空なら [rootPath] の単一フォルダ。
+  final List<CodingWorkspaceFolder> folders;
   final List<String> indexedFiles;
   final List<String> indexedDirectories;
   final String? rootLabel;
@@ -900,9 +905,21 @@ final class CodingAgentTools {
       ? rootLabel!
       : p.basename(rootPath);
 
+  bool get _multi => folders.length > 1;
+
   /// 正規化後の相対パスを絶対パスへ（WS 外は例外）。
   String resolve(String relativePath) {
     final normalized = relativePath.replaceAll('\\', '/');
+    if (_multi) {
+      final located = CodingWorkspaceSession.resolveLocation(
+        folders: folders,
+        workspacePath: normalized,
+      );
+      if (located == null) {
+        throw StateError('ワークスペース外のパスは読めません: $relativePath');
+      }
+      return located.absolute;
+    }
     if (normalized.startsWith('..') ||
         normalized == '..' ||
         p.isAbsolute(normalized)) {
@@ -917,6 +934,9 @@ final class CodingAgentTools {
   }
 
   String normalizePathInput(String raw) {
+    if (_multi) {
+      return CodingWorkspaceSession.canonicalize(raw: raw, folders: folders);
+    }
     return CodingPathResolver.normalizeInput(
       raw,
       rootPath: rootPath,
@@ -926,10 +946,39 @@ final class CodingAgentTools {
     );
   }
 
+  String _workspacePathOfAbsolute(String absolutePath) {
+    if (!_multi) {
+      return p.relative(absolutePath, from: rootPath).replaceAll('\\', '/');
+    }
+    final abs = p.normalize(absolutePath).replaceAll('\\', '/');
+    final ordered = [...folders]
+      ..sort(
+        (a, b) => CodingWorkspaceSession.compareKey(b.rootPath).length
+            .compareTo(CodingWorkspaceSession.compareKey(a.rootPath).length),
+      );
+    for (final folder in ordered) {
+      final root = CodingWorkspaceSession.compareKey(folder.rootPath);
+      if (abs == root) {
+        return CodingWorkspaceSession.qualify(folders, folder, '');
+      }
+      if (abs.startsWith('$root/')) {
+        return CodingWorkspaceSession.qualify(
+          folders,
+          folder,
+          abs.substring(root.length + 1),
+        );
+      }
+    }
+    return p.basename(absolutePath);
+  }
+
   Future<String> listDir(String relativePath) async {
     try {
       final raw = relativePath.trim();
       if (raw.isEmpty) {
+        if (_multi) {
+          return folders.map((folder) => '${folder.label}/').join('\n');
+        }
         return _listAbs(rootPath);
       }
       final norm = normalizePathInput(raw);
@@ -1070,9 +1119,7 @@ final class CodingAgentTools {
         } catch (_) {
           return;
         }
-        final rel = p
-            .relative(entity.path, from: rootPath)
-            .replaceAll('\\', '/');
+        final rel = _workspacePathOfAbsolute(entity.path);
         final lines = content.split('\n');
         for (var i = 0; i < lines.length; i++) {
           if (re.hasMatch(lines[i])) {
@@ -1097,7 +1144,14 @@ final class CodingAgentTools {
       }
 
       if (rawPath.isEmpty) {
-        await walk(Directory(rootPath));
+        if (_multi) {
+          for (final folder in folders) {
+            if (hits.length >= grepHitLimit) break;
+            await walk(Directory(folder.rootPath));
+          }
+        } else {
+          await walk(Directory(rootPath));
+        }
       } else {
         final norm = normalizePathInput(rawPath);
         var rel = norm;

@@ -7,6 +7,7 @@ final class CodingFileTreeNode {
     required this.relativePath,
     required this.isDirectory,
     this.isReadable = true,
+    this.isWorkspaceRoot = false,
     List<CodingFileTreeNode>? children,
   }) : children = children ?? <CodingFileTreeNode>[];
 
@@ -18,7 +19,17 @@ final class CodingFileTreeNode {
   /// ディレクトリは末尾スラッシュなしの相対パス。ファイルは相対パス。
   final String relativePath;
   final bool isDirectory;
+
+  /// 複数フォルダのとき、ワークスペースに追加したルート行。
+  bool isWorkspaceRoot;
   final List<CodingFileTreeNode> children;
+
+  void markWorkspaceRoots(Set<String> labels) {
+    if (labels.contains(relativePath)) isWorkspaceRoot = true;
+    for (final child in children) {
+      child.markWorkspaceRoots(labels);
+    }
+  }
 
   /// [relativeFiles]／[relativeDirectories]（ワークスペース相対）からツリーを構築。
   static List<CodingFileTreeNode> fromRelativeFiles(
@@ -107,6 +118,7 @@ final class CodingFileTreeNode {
 
   /// 既定で開いておくフォルダ。
   bool get preferInitiallyExpanded {
+    if (isWorkspaceRoot) return true;
     if (!isDirectory) return false;
     final base = p.basename(relativePath);
     return base == 'lib' ||
