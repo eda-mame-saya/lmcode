@@ -171,6 +171,7 @@ final class ApiSettingsState extends Equatable {
         settings.strata.modelId,
         settings.codingBackend,
         settings.dartSdkPath,
+        settings.pioPath,
         settings.webProxy,
         webProxyPortText,
         webProxyHostError,

@@ -4,6 +4,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../../core/network/web_http_client.dart';
 import '../../../../core/network/web_proxy_settings.dart';
 import '../../../generative_ai/data/coding_llm_sidecar_coordinator.dart';
+import '../../../generative_ai/data/coding_llm_sidecar_session.dart';
 import '../../../generative_ai/data/local_llm_client.dart';
 import '../../../generative_ai/data/local_llm_server_launcher.dart';
 import '../../../generative_ai/data/strata_server_launcher.dart';
@@ -26,12 +27,14 @@ class ApiSettingsBloc extends Bloc<ApiSettingsEvent, ApiSettingsState> {
     required LocalLlmServerLauncher localLlmServerLauncher,
     required StrataServerLauncher strataServerLauncher,
     required CodingLlmSidecarCoordinator sidecarCoordinator,
+    required CodingLlmSidecarSession sidecarSession,
   })  : _getConnectionSettings = getConnectionSettings,
         _saveConnectionSettings = saveConnectionSettings,
         _localLlmClient = localLlmClient,
         _localLlmServerLauncher = localLlmServerLauncher,
         _strataServerLauncher = strataServerLauncher,
         _sidecarCoordinator = sidecarCoordinator,
+        _sidecarSession = sidecarSession,
         super(const ApiSettingsState()) {
     on<ApiSettingsStarted>(_onStarted);
     on<ApiSettingsIntervalChanged>(_onIntervalChanged);
@@ -44,6 +47,7 @@ class ApiSettingsBloc extends Bloc<ApiSettingsEvent, ApiSettingsState> {
     );
     on<ApiSettingsLocalLlmCodingContextChanged>(_onLocalLlmCodingContextChanged);
     on<ApiSettingsDartSdkPathChanged>(_onDartSdkPathChanged);
+    on<ApiSettingsPioPathChanged>(_onPioPathChanged);
     on<ApiSettingsCodingBackendChanged>(_onCodingBackendChanged);
     on<ApiSettingsStrataEnabledChanged>(_onStrataEnabledChanged);
     on<ApiSettingsStrataHostChanged>(_onStrataHostChanged);
@@ -69,6 +73,7 @@ class ApiSettingsBloc extends Bloc<ApiSettingsEvent, ApiSettingsState> {
   final LocalLlmServerLauncher _localLlmServerLauncher;
   final StrataServerLauncher _strataServerLauncher;
   final CodingLlmSidecarCoordinator _sidecarCoordinator;
+  final CodingLlmSidecarSession _sidecarSession;
 
   /// 画面オープン時／前回保存時のローカル LLM 設定（再起動差分検出用）。
   LocalLlmConnectionSettings? _persistedLocalLlm;
@@ -242,6 +247,17 @@ class ApiSettingsBloc extends Bloc<ApiSettingsEvent, ApiSettingsState> {
     emit(
       state.copyWith(
         settings: state.settings.copyWith(dartSdkPath: event.value),
+      ),
+    );
+  }
+
+  void _onPioPathChanged(
+    ApiSettingsPioPathChanged event,
+    Emitter<ApiSettingsState> emit,
+  ) {
+    emit(
+      state.copyWith(
+        settings: state.settings.copyWith(pioPath: event.value),
       ),
     );
   }
@@ -619,6 +635,7 @@ class ApiSettingsBloc extends Bloc<ApiSettingsEvent, ApiSettingsState> {
       codingBackend: state.settings.codingBackend,
       provider: provider,
       dartSdkPath: state.settings.dartSdkPath.trim(),
+      pioPath: state.settings.pioPath.trim(),
       webProxy: webProxy.proxy,
     );
 
@@ -645,6 +662,11 @@ class ApiSettingsBloc extends Bloc<ApiSettingsEvent, ApiSettingsState> {
         debugPrint('[CodingLlm] $message');
       },
       waitForHealth: true,
+    );
+    // S11 保存はエンジン設定の明示操作なので、セッション意図も起動側へ寄せる。
+    _sidecarSession.markFromApply(
+      result: sidecar,
+      backend: toSave.codingBackend,
     );
     if (toSave.codingBackend == CodingLlmBackend.strata) {
       messages.add(

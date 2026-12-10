@@ -12,6 +12,8 @@ class _StatusBar extends StatelessWidget {
     this.swiftSchemes = const [],
     this.swiftScheme,
     this.onSelectSwiftScheme,
+    this.onStartLlm,
+    this.onStopLlm,
   });
 
   final CodingAssistState state;
@@ -24,6 +26,8 @@ class _StatusBar extends StatelessWidget {
   final List<String> swiftSchemes;
   final String? swiftScheme;
   final ValueChanged<String>? onSelectSwiftScheme;
+  final VoidCallback? onStartLlm;
+  final VoidCallback? onStopLlm;
 
   @override
   Widget build(BuildContext context) {
@@ -44,6 +48,9 @@ class _StatusBar extends StatelessWidget {
       _agentProgressLabel(state),
     ].where((e) => e.isNotEmpty).join('  ·  ');
     final other = state.workspaceStatusMessage?.trim() ?? '';
+    final llmIdle = !state.isGenerating && !state.isLlmBusy;
+    final canStart = llmIdle && !state.sidecarReady;
+    final canStop = llmIdle && state.sidecarReady;
     return Material(
       color: scheme.surfaceContainerHighest,
       child: Padding(
@@ -92,6 +99,31 @@ class _StatusBar extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 12),
+            Container(width: 1, height: 14, color: scheme.outlineVariant),
+            const SizedBox(width: 8),
+            TextButton(
+              onPressed: canStart ? onStartLlm : null,
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 28),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                textStyle: const TextStyle(fontSize: 12),
+              ),
+              child: const Text('LLM起動'),
+            ),
+            TextButton(
+              onPressed: canStop ? onStopLlm : null,
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 28),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                textStyle: const TextStyle(fontSize: 12),
+              ),
+              child: const Text('LLM停止'),
+            ),
+            const SizedBox(width: 8),
             Container(width: 1, height: 14, color: scheme.outlineVariant),
             const SizedBox(width: 12),
             _ServerRunLabel(

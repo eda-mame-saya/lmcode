@@ -8,12 +8,16 @@ abstract final class DriveSystemFolders {
   /// S16 コーディングアシスト（直近ワークスペース・フォルダ展開）。
   static const codingAssist = 'coding_assist';
 
+  /// ログ調査 RAG（CloudWatch Pack・定型クエリ・ログ会話）。
+  static const logInvestigate = 'log_investigate';
+
   /// プロジェクト／第N回未選択時の退避先（子は日時フォルダ。第N回名ではない）。
   /// [DriveUnsortedFolders.projectName] と同名であること。
 
   static const reservedNames = <String>{
     localLlm,
     codingAssist,
+    logInvestigate,
   };
 
   static bool isReserved(String folderName) =>

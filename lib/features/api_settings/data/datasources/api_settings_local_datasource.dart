@@ -59,6 +59,7 @@ class ApiSettingsLocalDataSource {
   static const _prefLocalLlmCodingMmproj = 'local_llm_coding_mmproj_file';
   static const _prefLocalLlmEnabled = 'local_llm_enabled';
   static const _prefDartSdkPath = 'dart_sdk_path';
+  static const _prefPioPath = 'pio_path';
   static const _prefCodingBackend = 'coding_llm_backend';
   static const _prefStrataHost = 'strata_host';
   static const _prefStrataPort = 'strata_port';
@@ -134,6 +135,7 @@ class ApiSettingsLocalDataSource {
       ),
       provider: provider,
       dartSdkPath: _preferences.getString(_prefDartSdkPath) ?? '',
+      pioPath: _preferences.getString(_prefPioPath) ?? '',
       webProxy: webProxy,
     );
   }
@@ -271,6 +273,10 @@ class ApiSettingsLocalDataSource {
     await _preferences.setString(
       _prefDartSdkPath,
       settings.dartSdkPath.trim(),
+    );
+    await _preferences.setString(
+      _prefPioPath,
+      settings.pioPath.trim(),
     );
     await _saveWebProxy(settings.webProxy);
     await _preferences.remove(_prefLocalLlmModel);

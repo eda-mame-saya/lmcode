@@ -2,6 +2,7 @@ import 'package:equatable/equatable.dart';
 
 import '../../../api_settings/domain/entities/custom_llm_model.dart';
 import '../../../api_settings/domain/entities/strata_thinking_effort.dart';
+import '../../domain/coding_agent_map.dart';
 import '../../domain/coding_auto_sleep.dart';
 import '../../domain/coding_harness_settings.dart';
 import '../../domain/coding_novel_settings.dart';
@@ -450,6 +451,16 @@ final class CodingAssistCodingModelChanged extends CodingAssistEvent {
   List<Object?> get props => [customModel.id, customModel.ggufFileName];
 }
 
+/// フッター等からローカル LLM サイドカーを起動する。
+final class CodingAssistLlmStartRequested extends CodingAssistEvent {
+  const CodingAssistLlmStartRequested();
+}
+
+/// フッター等からローカル LLM サイドカーを停止する（設定は残す）。
+final class CodingAssistLlmStopRequested extends CodingAssistEvent {
+  const CodingAssistLlmStopRequested();
+}
+
 /// S16 からコーディング用 thinking を切替（S11 と同じ設定キーへ永続・サーバー再起動）。
 final class CodingAssistCodingThinkingChanged extends CodingAssistEvent {
   const CodingAssistCodingThinkingChanged(this.enabled);
@@ -649,6 +660,18 @@ final class CodingAssistRefreshWorkspaceRequested extends CodingAssistEvent {
   const CodingAssistRefreshWorkspaceRequested();
 }
 
+/// ベース WS に AGENTS.md / `.agent/map/` を生成・更新する。
+final class CodingAssistGenerateAgentMapRequested extends CodingAssistEvent {
+  const CodingAssistGenerateAgentMapRequested({
+    this.mode = CodingAgentMapGenerateMode.skeleton,
+  });
+
+  final CodingAgentMapGenerateMode mode;
+
+  @override
+  List<Object?> get props => [mode];
+}
+
 /// アクティブタブのみディスクから再読込（未保存は破棄）。索引の再走査はしない。
 final class CodingAssistReloadActiveTabFromDiskRequested
     extends CodingAssistEvent {
@@ -799,4 +822,58 @@ final class CodingAssistRemoveRecentWorkspaceRequested
 
   @override
   List<Object?> get props => [rootPath];
+}
+
+/// 右ペイン: コーディング／ログ調査モード切替（19）。
+final class CodingAssistAgentPaneModeChanged extends CodingAssistEvent {
+  const CodingAssistAgentPaneModeChanged(this.logInvestigate);
+  final bool logInvestigate;
+
+  @override
+  List<Object?> get props => [logInvestigate];
+}
+
+/// ログ Pack をファイルから取り込む。
+final class CodingAssistLogPackImportRequested extends CodingAssistEvent {
+  const CodingAssistLogPackImportRequested(this.filePath, {this.name});
+  final String filePath;
+  final String? name;
+
+  @override
+  List<Object?> get props => [filePath, name];
+}
+
+/// ログ Pack を選択する。
+final class CodingAssistLogPackSelected extends CodingAssistEvent {
+  const CodingAssistLogPackSelected(this.packId);
+  final String packId;
+
+  @override
+  List<Object?> get props => [packId];
+}
+
+/// 定型クエリを手動実行する（結果を下書きへ載せる）。
+final class CodingAssistLogSavedQueryRunRequested extends CodingAssistEvent {
+  const CodingAssistLogSavedQueryRunRequested(this.queryId);
+  final String queryId;
+
+  @override
+  List<Object?> get props => [queryId];
+}
+
+/// 定型クエリを保存する。
+final class CodingAssistLogSavedQuerySaveRequested extends CodingAssistEvent {
+  const CodingAssistLogSavedQuerySaveRequested({
+    required this.name,
+    required this.query,
+    this.relativeTimeRange,
+    this.level,
+  });
+  final String name;
+  final String query;
+  final String? relativeTimeRange;
+  final String? level;
+
+  @override
+  List<Object?> get props => [name, query, relativeTimeRange, level];
 }

@@ -56,6 +56,8 @@ dependencies:
   flutter_pty: ^0.4.2
   intl: ^0.20.3
   flutter_colorpicker: ^1.1.0
+  # 3.9.x は hooks→record_use→meta ^1.19 を要求し、Flutter SDK の meta 1.18.0 ピンと衝突する
+  sqlite3: ^3.5.2
 
 # re_editor は macOS の日本語 IME 変換で未確定文字が二重表示される問題の独自修正版
 # （packages/re_editor）を使う。上流修正後は削除して pub.dev 版へ戻す。

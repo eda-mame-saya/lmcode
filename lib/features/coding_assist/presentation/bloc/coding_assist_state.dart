@@ -16,6 +16,7 @@ import '../../domain/coding_ui_font_sizes.dart';
 import '../../domain/coding_workspace_scan.dart';
 import '../../domain/coding_workspace_session.dart';
 import '../../domain/entities/coding_assist_entities.dart';
+import '../../../log_investigate/domain/log_investigate_models.dart';
 
 final class CodingAssistState extends Equatable {
   const CodingAssistState({
@@ -24,6 +25,7 @@ final class CodingAssistState extends Equatable {
     this.isGenerating = false,
     this.isHistoryOpen = false,
     this.isEditingLastUser = false,
+    this.sidecarReady = false,
     this.localLlm = const LocalLlmConnectionSettings(),
     this.strata = const StrataConnectionSettings(),
     this.codingBackend = CodingLlmBackend.llamaCpp,
@@ -78,6 +80,10 @@ final class CodingAssistState extends Equatable {
     this.pendingImagePaths = const [],
     this.usedTokens = 0,
     this.warningLevel = CodingContextWarningLevel.none,
+    this.agentPaneMode = LogInvestigateAgentPaneMode.coding,
+    this.selectedLogPackId,
+    this.logPackSummaries = const [],
+    this.logSavedQueries = const [],
   });
 
   final bool isLoading;
@@ -85,6 +91,10 @@ final class CodingAssistState extends Equatable {
   final bool isGenerating;
   final bool isHistoryOpen;
   final bool isEditingLastUser;
+
+  /// セッション中にサイドカーが利用可能か（起動選択／フッター停止と連動）。
+  final bool sidecarReady;
+
   final LocalLlmConnectionSettings localLlm;
 
   /// Strata 接続（既定ポート 8090）。
@@ -218,6 +228,15 @@ final class CodingAssistState extends Equatable {
   final int usedTokens;
   final CodingContextWarningLevel warningLevel;
 
+  /// 右ペイン: コーディング／ログ調査（19）。
+  final LogInvestigateAgentPaneMode agentPaneMode;
+  final String? selectedLogPackId;
+  final List<LogPackSummary> logPackSummaries;
+  final List<LogSavedQuery> logSavedQueries;
+
+  bool get isLogInvestigateMode =>
+      agentPaneMode == LogInvestigateAgentPaneMode.logInvestigate;
+
   List<CodingChatMessage> get messages => thread?.messages ?? const [];
 
   int get contextSize => switch (codingBackend) {
@@ -229,11 +248,15 @@ final class CodingAssistState extends Equatable {
   };
 
   /// 選択中バックエンドで Agent 送信可能か。
-  /// Strata は Agent 選択時にサイドカーを起動するため、enabled ではなく接続先の有無で判定する。
-  bool get isAgentLlmUsable => switch (codingBackend) {
-    CodingLlmBackend.llamaCpp => localLlm.isCodingUsable,
-    CodingLlmBackend.strata => strata.hasEndpoint,
-  };
+  /// 設定上使えることに加え、セッションでサイドカーが起動済みであること。
+  /// Strata は接続先の有無で判定する（enabled ではない）。
+  bool get isAgentLlmUsable {
+    if (!sidecarReady) return false;
+    return switch (codingBackend) {
+      CodingLlmBackend.llamaCpp => localLlm.isCodingUsable,
+      CodingLlmBackend.strata => strata.hasEndpoint,
+    };
+  }
 
   /// Agent 送信用の OpenAI 互換設定。
   LocalLlmConnectionSettings agentChatSettings({String? strataModelId}) {
@@ -268,7 +291,7 @@ final class CodingAssistState extends Equatable {
 
   bool get canSend {
     if (isGenerating || isLlmBusy) return false;
-    if (workspaceRoot == null) return false;
+    if (!isLogInvestigateMode && workspaceRoot == null) return false;
     if (warningLevel == CodingContextWarningLevel.block) return false;
     if (draft.trim().isNotEmpty) return true;
     if (appliedPromptActions.contains(CodingPromptAction.runFlutterVerify)) {
@@ -326,6 +349,7 @@ final class CodingAssistState extends Equatable {
     bool? isGenerating,
     bool? isHistoryOpen,
     bool? isEditingLastUser,
+    bool? sidecarReady,
     LocalLlmConnectionSettings? localLlm,
     StrataConnectionSettings? strata,
     CodingLlmBackend? codingBackend,
@@ -391,6 +415,11 @@ final class CodingAssistState extends Equatable {
     List<String>? pendingImagePaths,
     int? usedTokens,
     CodingContextWarningLevel? warningLevel,
+    LogInvestigateAgentPaneMode? agentPaneMode,
+    String? selectedLogPackId,
+    bool clearSelectedLogPackId = false,
+    List<LogPackSummary>? logPackSummaries,
+    List<LogSavedQuery>? logSavedQueries,
     bool clearWorkspace = false,
     bool clearGitBranch = false,
     bool clearIndex = false,
@@ -413,6 +442,7 @@ final class CodingAssistState extends Equatable {
       isGenerating: isGenerating ?? this.isGenerating,
       isHistoryOpen: isHistoryOpen ?? this.isHistoryOpen,
       isEditingLastUser: isEditingLastUser ?? this.isEditingLastUser,
+      sidecarReady: sidecarReady ?? this.sidecarReady,
       localLlm: localLlm ?? this.localLlm,
       strata: strata ?? this.strata,
       codingBackend: codingBackend ?? this.codingBackend,
@@ -520,6 +550,12 @@ final class CodingAssistState extends Equatable {
           : (pendingImagePaths ?? this.pendingImagePaths),
       usedTokens: usedTokens ?? this.usedTokens,
       warningLevel: warningLevel ?? this.warningLevel,
+      agentPaneMode: agentPaneMode ?? this.agentPaneMode,
+      selectedLogPackId: clearSelectedLogPackId
+          ? null
+          : (selectedLogPackId ?? this.selectedLogPackId),
+      logPackSummaries: logPackSummaries ?? this.logPackSummaries,
+      logSavedQueries: logSavedQueries ?? this.logSavedQueries,
     );
   }
 
@@ -530,6 +566,7 @@ final class CodingAssistState extends Equatable {
     isGenerating,
     isHistoryOpen,
     isEditingLastUser,
+    sidecarReady,
     localLlm.codingCustomModelId,
     localLlm.codingCustomGgufFileName,
     localLlm.codingContextSize,
@@ -623,6 +660,10 @@ final class CodingAssistState extends Equatable {
     attachedFolderStructures.map((f) => '${f.relativePath}:${f.block.length}'),
     usedTokens,
     warningLevel,
+    agentPaneMode,
+    selectedLogPackId,
+    logPackSummaries.map((p) => '${p.id}:${p.name}:${p.updatedAt.toIso8601String()}'),
+    logSavedQueries.map((q) => '${q.id}:${q.name}:${q.query}'),
   ];
 }
 

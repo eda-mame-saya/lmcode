@@ -18,6 +18,7 @@ import 'features/drive/data/repositories/drive_repository_impl.dart';
 import 'features/drive/domain/repositories/drive_repository.dart';
 import 'features/generative_ai/data/ai_debug_log_store.dart';
 import 'features/generative_ai/data/coding_llm_sidecar_coordinator.dart';
+import 'features/generative_ai/data/coding_llm_sidecar_session.dart';
 import 'features/generative_ai/data/local_llm_client.dart';
 import 'features/generative_ai/data/local_llm_server_launcher.dart';
 import 'features/generative_ai/data/strata_server_launcher.dart';
@@ -96,6 +97,12 @@ Future<void> configureDependencies() async {
       strataServerLauncher: getIt(),
     ),
   );
+  getIt.registerLazySingleton(
+    () => CodingLlmSidecarSession(
+      getConnectionSettings: getIt(),
+      coordinator: getIt(),
+    ),
+  );
 
   getIt.registerFactory(
     () => ApiSettingsBloc(
@@ -105,6 +112,7 @@ Future<void> configureDependencies() async {
       localLlmServerLauncher: getIt(),
       strataServerLauncher: getIt(),
       sidecarCoordinator: getIt(),
+      sidecarSession: getIt(),
     ),
   );
 
@@ -128,6 +136,7 @@ Future<void> configureDependencies() async {
       localLlmServerLauncher: getIt(),
       strataServerLauncher: getIt(),
       sidecarCoordinator: getIt(),
+      sidecarSession: getIt(),
       uiSettingsLocalDataSource: getIt(),
     ),
   );

@@ -12,6 +12,7 @@ const codingLocalRetrieveToolPromptBuiltIn = '''
 {"name":"retrieve_local","args":{"query":"認証フロー 制約"}}
 ```
 - WS 内の設計 md・README・メモから関連抜粋を返す（ネットなし）
+- 実装マップ（AGENTS.md / `.agent/map/`）があれば優先して参照する
 - ソース全文のクラウド送信はしない
 ''';
 
@@ -231,6 +232,11 @@ int _score(CodingLocalRagChunk chunk, List<String> tokens, String query) {
   for (final t in tokens) {
     if (lower.contains(t)) score += 2;
   }
-  if (chunk.path.toLowerCase().contains('readme')) score += 1;
+  final pathLower = chunk.path.toLowerCase();
+  if (pathLower.contains('readme')) score += 1;
+  if (pathLower == 'agents.md' || pathLower.endsWith('/agents.md')) {
+    score += 3;
+  }
+  if (pathLower.contains('.agent/map')) score += 4;
   return score;
 }

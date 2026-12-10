@@ -4,11 +4,41 @@ import 'package:lmcode/features/generative_ai/presentation/coding_llm_startup_sc
 import 'package:lmcode/theme.dart';
 
 void main() {
+  testWidgets('選択フェーズは起動／スキップの2ボタン', (tester) async {
+    var started = false;
+    var skipped = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppLightTheme(),
+        home: CodingLlmStartupScreen(
+          phase: CodingLlmStartupPhase.choose,
+          status: '',
+          onStartWithLlm: () => started = true,
+          onOpenWithoutLlm: () => skipped = true,
+        ),
+      ),
+    );
+
+    expect(find.text('ローカル LLM を起動しますか？'), findsOneWidget);
+    expect(find.text('ローカルLLMを起動して開く'), findsOneWidget);
+    expect(find.text('起動せずに開く'), findsOneWidget);
+    expect(find.textContaining('残り'), findsNothing);
+
+    await tester.tap(find.text('ローカルLLMを起動して開く'));
+    await tester.pump();
+    expect(started, isTrue);
+
+    await tester.tap(find.text('起動せずに開く'));
+    await tester.pump();
+    expect(skipped, isTrue);
+  });
+
   testWidgets('モデル読込待ちは残り秒数を出す', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         theme: buildAppLightTheme(),
         home: const CodingLlmStartupScreen(
+          phase: CodingLlmStartupPhase.waiting,
           status: 'llama-server の準備を待っています（モデル読込）…',
           remaining: Duration(seconds: 180),
           total: Duration(seconds: 180),
@@ -28,7 +58,10 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: buildAppLightTheme(),
-        home: const CodingLlmStartupScreen(status: '起動しています…'),
+        home: const CodingLlmStartupScreen(
+          phase: CodingLlmStartupPhase.waiting,
+          status: '起動しています…',
+        ),
       ),
     );
 

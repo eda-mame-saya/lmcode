@@ -43,6 +43,21 @@ typedef CodingCommunitySearchFetch =
 typedef CodingLocalRetrieveFetch =
     Future<String> Function({required String query});
 
+/// ログ調査 Pack retrieve（19）。
+typedef CodingLogRetrieveFetch =
+    Future<String> Function({
+      required String query,
+      String? level,
+      String? logStream,
+      String? from,
+      String? to,
+      int? limit,
+    });
+
+/// ログ調査チャンクオープン（19）。
+typedef CodingLogOpenChunkFetch =
+    Future<String> Function({required String id, int? context});
+
 /// 上流メモの保存。
 typedef CodingSaveUpstreamMemo =
     Future<String> Function({required String title, required String body});
@@ -808,6 +823,9 @@ final class CodingAgentTools {
     this.capabilities,
     this.communitySearchFetch,
     this.localRetrieveFetch,
+    this.logRetrieveFetch,
+    this.logOpenChunkFetch,
+    this.logInvestigateOnly = false,
     this.saveUpstreamMemo,
     this.retrieveUpstreamMemo,
     this.registryApiCheck,
@@ -838,6 +856,11 @@ final class CodingAgentTools {
   final CodingRetrieveCapabilities? capabilities;
   final CodingCommunitySearchFetch? communitySearchFetch;
   final CodingLocalRetrieveFetch? localRetrieveFetch;
+  final CodingLogRetrieveFetch? logRetrieveFetch;
+  final CodingLogOpenChunkFetch? logOpenChunkFetch;
+
+  /// true のとき retrieve_log / open_log_chunk 以外は拒否（ログ調査モード）。
+  final bool logInvestigateOnly;
   final CodingSaveUpstreamMemo? saveUpstreamMemo;
   final CodingRetrieveUpstreamMemo? retrieveUpstreamMemo;
   final CodingRegistryApiCheck? registryApiCheck;
@@ -1208,6 +1231,11 @@ final class CodingAgentTools {
   }
 
   Future<String> execute(String name, Map<String, dynamic> args) async {
+    if (logInvestigateOnly &&
+        name != 'retrieve_log' &&
+        name != 'open_log_chunk') {
+      return 'ログ調査モードでは $name は使えません。retrieve_log / open_log_chunk のみです。';
+    }
     switch (name) {
       case 'list_dir':
         return listDir('${args['path'] ?? ''}');
@@ -1247,6 +1275,10 @@ final class CodingAgentTools {
         return _organizeErrorLog(args);
       case 'retrieve_local':
         return _retrieveLocal(args);
+      case 'retrieve_log':
+        return _retrieveLog(args);
+      case 'open_log_chunk':
+        return _openLogChunk(args);
       case 'save_upstream_memo':
         return _saveUpstreamMemo(args);
       case 'retrieve_upstream_memo':
@@ -1257,6 +1289,40 @@ final class CodingAgentTools {
       default:
         return '未知のツール: $name';
     }
+  }
+
+  Future<String> _retrieveLog(Map<String, dynamic> args) async {
+    if (logRetrieveFetch == null) {
+      return 'retrieve_log は利用できません（Pack 未選択またはログ調査モード外）。';
+    }
+    final query = '${args['query'] ?? args['q'] ?? ''}'.trim();
+    if (query.isEmpty) return 'query が空です';
+    final level = '${args['level'] ?? ''}'.trim();
+    final logStream =
+        '${args['logStream'] ?? args['log_stream'] ?? args['stream'] ?? ''}'
+            .trim();
+    final from = '${args['from'] ?? ''}'.trim();
+    final to = '${args['to'] ?? ''}'.trim();
+    final limit = (args['limit'] as num?)?.toInt();
+    return logRetrieveFetch!(
+      query: query,
+      level: level.isEmpty ? null : level,
+      logStream: logStream.isEmpty ? null : logStream,
+      from: from.isEmpty ? null : from,
+      to: to.isEmpty ? null : to,
+      limit: limit,
+    );
+  }
+
+  Future<String> _openLogChunk(Map<String, dynamic> args) async {
+    if (logOpenChunkFetch == null) {
+      return 'open_log_chunk は利用できません。';
+    }
+    final id = '${args['id'] ?? args['chunk_id'] ?? args['chunkId'] ?? ''}'
+        .trim();
+    if (id.isEmpty) return 'id が空です';
+    final context = (args['context'] as num?)?.toInt();
+    return logOpenChunkFetch!(id: id, context: context);
   }
 
   /// 変更案の受け取り。カード化はフェンスパース側。ここは検証メッセージのみ。

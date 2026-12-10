@@ -1,6 +1,6 @@
 # DATA：フォルダ規約
 
-最終更新: 2026-10-27  
+最終更新: 2026-12-08  
 上位: [README.md](./README.md)、`document/基本設計/03_データ設計.md`
 
 ---
@@ -23,7 +23,8 @@
 {ベース}/LMCode/
 ├── local_llm/                  … システム（LLM 展開）
 │   └── models/                 … GGUF（ユーザー取り込みのみ。同梱なし）
-└── coding_assist/              … システム（S16 会話・WS meta）
+├── coding_assist/              … システム（S16 会話・WS meta）
+└── log_investigate/            … システム（ログ調査 RAG・Pack）
 ```
 
 ソースの正本は **S16 で開いたワークスペース**（任意パス）。上ツリー外。
@@ -36,6 +37,7 @@
 |------------|------|
 | `local_llm` | llama-server／GGUF（`models/*.gguf`） |
 | `coding_assist` | S16 コーディングアシスト（会話・索引キャッシュ）。[DATA_コーディングアシスト.md](./DATA_コーディングアシスト.md) |
+| `log_investigate` | ログ調査（CloudWatch Pack・定型クエリ・ログ会話）。[DATA_ログ調査.md](./DATA_ログ調査.md) |
 
 ---
 
@@ -51,3 +53,4 @@ Google ドライブ時代の API 名が残っていても、正はローカル F
 | 日付 | 内容 |
 |------|------|
 | 2026-10-27 | lmcode 切り出し。`local_llm`＋`coding_assist` のみ |
+| 2026-12-08 | `log_investigate` を追加（19） |

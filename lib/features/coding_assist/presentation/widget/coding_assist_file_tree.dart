@@ -10,6 +10,36 @@ class _TreeDragPayload {
   final bool isDirectory;
 }
 
+/// ホワイトリスト外ファイルをテキストとして開くか確認する。true なら開く。
+Future<bool> _confirmOpenUnreadableAsText(
+  BuildContext context, {
+  required String fileName,
+}) async {
+  final result = await showDialog<bool>(
+    context: context,
+    builder: (ctx) {
+      return AlertDialog(
+        title: const Text('読み込み不可のファイル'),
+        content: Text(
+          '$fileName はテキスト拡張子の対象外です。\n'
+          '中身がテキストのときはそのまま開けます。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('キャンセル'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('テキストで開く'),
+          ),
+        ],
+      );
+    },
+  );
+  return result == true;
+}
+
 Future<String?> _promptCodingEntryName(
   BuildContext context, {
   required String title,
@@ -957,6 +987,23 @@ class _LeftMenuPaneState extends State<_LeftMenuPane> {
                         minHeight: 28,
                       ),
                     ),
+                    IconButton(
+                      tooltip: '実装マップ生成/更新',
+                      onPressed: () async {
+                        final mode = await showCodingAgentMapModeDialog(context);
+                        if (mode == null || !context.mounted) return;
+                        context.read<CodingAssistBloc>().add(
+                          CodingAssistGenerateAgentMapRequested(mode: mode),
+                        );
+                      },
+                      icon: const Icon(Icons.account_tree_outlined, size: 18),
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 28,
+                        minHeight: 28,
+                      ),
+                    ),
                   ],
                 ),
               );
@@ -1661,18 +1708,14 @@ class _FileTreeNodeTile extends StatelessWidget {
                   ? scheme.primary.withValues(alpha: 0.12)
                   : Colors.transparent,
               child: InkWell(
-                onTap: () {
+                onTap: () async {
                   onSelect(node.relativePath, isDirectory: false);
                   if (!node.isReadable) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          '読み込み不可のファイルです: ${node.name}\n'
-                          '対応する拡張子（例: .txt / .md / .dart）を付けるとファイルを開けます',
-                        ),
-                      ),
+                    final open = await _confirmOpenUnreadableAsText(
+                      context,
+                      fileName: node.name,
                     );
-                    return;
+                    if (!context.mounted || !open) return;
                   }
                   context.read<CodingAssistBloc>().add(
                     CodingAssistOpenFileRequested(node.relativePath),

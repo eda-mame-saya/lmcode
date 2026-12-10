@@ -18,6 +18,7 @@ class CodingClangdLspController extends ChangeNotifier
   String? _status;
   String? _root;
   String? _env;
+  String? _pioExecutable;
   CodingPlatformioProject? _project;
   bool _starting = false;
   bool _disposed = false;
@@ -36,17 +37,25 @@ class CodingClangdLspController extends ChangeNotifier
   bool get isReady => _client?.isRunning == true;
   String? get attachedRoot => _root;
   String? get env => _env;
+  String? get pioExecutable => _pioExecutable;
   CodingPlatformioProject? get project => _project;
 
-  Future<void> attachWorkspace({required String workspaceRoot}) async {
+  Future<void> attachWorkspace({
+    required String workspaceRoot,
+    String? pioExecutable,
+  }) async {
     final root = workspaceRoot.trim();
+    final pio = _blankPio(pioExecutable);
     if (root.isEmpty) {
       await detach();
       return;
     }
-    if (_root == root && (_starting || isReady)) return;
+    if (_root == root && _pioExecutable == pio && (_starting || isReady)) {
+      return;
+    }
     final ticket = ++_ticket;
     _root = root;
+    _pioExecutable = pio;
     _project = null;
     _env = null;
     _starting = true;
@@ -132,6 +141,7 @@ class CodingClangdLspController extends ChangeNotifier
     _ticket++;
     _root = null;
     _env = null;
+    _pioExecutable = null;
     _project = null;
     _starting = false;
     cache.clear();
@@ -165,6 +175,7 @@ class CodingClangdLspController extends ChangeNotifier
         final process = await CodingPlatformioCompiledb.start(
           workspaceRoot: root,
           env: env,
+          pioExecutable: _pioExecutable,
         );
         if (!_current(ticket)) {
           process?.kill();
@@ -234,6 +245,11 @@ class CodingClangdLspController extends ChangeNotifier
   }
 
   bool _current(int ticket) => !_disposed && ticket == _ticket;
+
+  static String? _blankPio(String? value) {
+    final trimmed = value?.trim() ?? '';
+    return trimmed.isEmpty ? null : trimmed;
+  }
 
   Future<void> syncDocument({
     required String absolutePath,

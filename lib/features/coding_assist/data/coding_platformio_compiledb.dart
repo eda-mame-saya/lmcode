@@ -27,10 +27,12 @@ abstract final class CodingPlatformioCompiledb {
   static Future<Process?> start({
     required String workspaceRoot,
     required String env,
+    String? pioExecutable,
   }) async {
     final command = CodingPlatformio.compiledbShellCommand(
       env: env,
       workingDirectory: workspaceRoot,
+      pioExecutable: pioExecutable,
       operatingSystem: Platform.operatingSystem,
     );
     if (command == null) return null;

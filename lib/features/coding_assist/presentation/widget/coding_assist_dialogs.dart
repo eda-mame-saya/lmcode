@@ -423,3 +423,41 @@ String _clockLabel(DateTime time) {
   final minute = local.minute.toString().padLeft(2, '0');
   return '$hour:$minute';
 }
+
+/// 実装マップ生成モードを選ぶ。キャンセルは null。
+Future<CodingAgentMapGenerateMode?> showCodingAgentMapModeDialog(
+  BuildContext context,
+) {
+  return showDialog<CodingAgentMapGenerateMode>(
+    context: context,
+    barrierColor: AppColors.of(context).dialogBarrier,
+    builder: (ctx) {
+      return AlertDialog(
+        title: const Text('実装マップ生成'),
+        content: const SizedBox(
+          width: 360,
+          child: Text(
+            '骨格のみは索引からすぐ作れます。\n'
+            'LLM で詳しく生成は、領域ごとにローカル LLM で責務・フローを埋めます（時間がかかります）。',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('キャンセル'),
+          ),
+          TextButton(
+            onPressed: () =>
+                Navigator.of(ctx).pop(CodingAgentMapGenerateMode.skeleton),
+            child: const Text('骨格のみ'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.of(ctx).pop(CodingAgentMapGenerateMode.withLlm),
+            child: const Text('LLMで詳しく生成'),
+          ),
+        ],
+      );
+    },
+  );
+}

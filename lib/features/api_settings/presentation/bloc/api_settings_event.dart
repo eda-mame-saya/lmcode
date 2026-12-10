@@ -81,6 +81,14 @@ final class ApiSettingsDartSdkPathChanged extends ApiSettingsEvent {
   List<Object?> get props => [value];
 }
 
+final class ApiSettingsPioPathChanged extends ApiSettingsEvent {
+  const ApiSettingsPioPathChanged(this.value);
+  final String value;
+
+  @override
+  List<Object?> get props => [value];
+}
+
 final class ApiSettingsCodingBackendChanged extends ApiSettingsEvent {
   const ApiSettingsCodingBackendChanged(this.backend);
   final CodingLlmBackend backend;

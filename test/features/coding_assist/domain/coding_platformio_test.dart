@@ -251,5 +251,52 @@ Processing...
         contains('platformio.ini'),
       );
     });
+
+    test('設定した pio は引用してコマンドに入れる', () {
+      const pio = '/Users/me/.platformio/penv/bin/pio';
+      expect(
+        CodingPlatformio.buildCommand('esp32dev', pioExecutable: pio),
+        "'$pio' run -e esp32dev",
+      );
+      expect(
+        CodingPlatformio.uploadCommand('esp32dev', pioExecutable: pio),
+        "'$pio' run -e esp32dev -t upload",
+      );
+      expect(
+        CodingPlatformio.compiledbShellCommand(
+          env: 'uno',
+          workingDirectory: '/work/app',
+          pioExecutable: pio,
+        ),
+        "cd '/work/app' && '$pio' run -e uno -t compiledb",
+      );
+      expect(
+        CodingPlatformio.monitorCommand(
+          env: 'esp32dev',
+          workingDirectory: '/work',
+          pioExecutable: pio,
+        ),
+        "cd '/work' && exec '$pio' device monitor -e esp32dev",
+      );
+      expect(
+        CodingPlatformio.deviceListCommand(pioExecutable: pio),
+        "'$pio' device list --json-output",
+      );
+      expect(
+        CodingPlatformio.buildCommand(
+          'esp32dev',
+          pioExecutable: r'C:\Tools\pio.exe',
+          operatingSystem: 'windows',
+        ),
+        r"& 'C:\Tools\pio.exe' run -e esp32dev",
+      );
+      expect(
+        CodingPlatformio.buildCommand(
+          'esp32dev',
+          pioExecutable: "/tmp/o'pio",
+        ),
+        "'/tmp/o'\\''pio' run -e esp32dev",
+      );
+    });
   });
 }

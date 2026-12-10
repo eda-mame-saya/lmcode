@@ -154,26 +154,74 @@ abstract final class CodingPlatformio {
   static bool stopsSerialBefore(CodingPlatformioAction action) =>
       action == CodingPlatformioAction.upload;
 
-  static String? buildCommand(String env) =>
-      envNameOk(env) ? 'pio run -e $env' : null;
+  /// 空なら `pio`（ログインシェルの PATH）。パスがあればシェル向けに引用する。
+  static String executableToken(
+    String? pioExecutable, {
+    String operatingSystem = 'macos',
+  }) {
+    final raw = pioExecutable?.trim() ?? '';
+    if (raw.isEmpty) return 'pio';
+    if (operatingSystem == 'windows') {
+      final escaped = raw.replaceAll("'", "''");
+      return "& '$escaped'";
+    }
+    return _posixQuote(raw);
+  }
 
-  static String? uploadCommand(String env, {String? port}) {
+  static String? buildCommand(
+    String env, {
+    String? pioExecutable,
+    String operatingSystem = 'macos',
+  }) {
     if (!envNameOk(env)) return null;
-    final base = 'pio run -e $env -t upload';
+    final pio = executableToken(
+      pioExecutable,
+      operatingSystem: operatingSystem,
+    );
+    return '$pio run -e $env';
+  }
+
+  static String? uploadCommand(
+    String env, {
+    String? port,
+    String? pioExecutable,
+    String operatingSystem = 'macos',
+  }) {
+    if (!envNameOk(env)) return null;
+    final pio = executableToken(
+      pioExecutable,
+      operatingSystem: operatingSystem,
+    );
+    final base = '$pio run -e $env -t upload';
     final flag = _portFlag('--upload-port', port);
     if (port != null && port.trim().isNotEmpty && flag == null) return null;
     return flag == null ? base : '$base $flag';
   }
 
-  static String? compiledbCommand(String env) =>
-      envNameOk(env) ? 'pio run -e $env -t compiledb' : null;
+  static String? compiledbCommand(
+    String env, {
+    String? pioExecutable,
+    String operatingSystem = 'macos',
+  }) {
+    if (!envNameOk(env)) return null;
+    final pio = executableToken(
+      pioExecutable,
+      operatingSystem: operatingSystem,
+    );
+    return '$pio run -e $env -t compiledb';
+  }
 
   static String? compiledbShellCommand({
     required String env,
     required String workingDirectory,
+    String? pioExecutable,
     String operatingSystem = 'macos',
   }) {
-    final inner = compiledbCommand(env);
+    final inner = compiledbCommand(
+      env,
+      pioExecutable: pioExecutable,
+      operatingSystem: operatingSystem,
+    );
     if (inner == null) return null;
     if (operatingSystem == 'windows') {
       return '${_windowsCd(workingDirectory)}; $inner';
@@ -186,18 +234,34 @@ abstract final class CodingPlatformio {
     required String env,
     required String workingDirectory,
     String? port,
+    String? pioExecutable,
     String operatingSystem = 'macos',
   }) {
     if (!envNameOk(env)) return null;
     final flag = _portFlag('--port', port);
     if (port != null && port.trim().isNotEmpty && flag == null) return null;
+    final pio = executableToken(
+      pioExecutable,
+      operatingSystem: operatingSystem,
+    );
     final args = flag == null
-        ? 'pio device monitor -e $env'
-        : 'pio device monitor -e $env $flag';
+        ? '$pio device monitor -e $env'
+        : '$pio device monitor -e $env $flag';
     if (operatingSystem == 'windows') {
       return '${_windowsCd(workingDirectory)}; $args';
     }
     return 'cd ${_posixQuote(workingDirectory)} && exec $args';
+  }
+
+  static String deviceListCommand({
+    String? pioExecutable,
+    String operatingSystem = 'macos',
+  }) {
+    final pio = executableToken(
+      pioExecutable,
+      operatingSystem: operatingSystem,
+    );
+    return '$pio device list --json-output';
   }
 
   /// 空や null は自動（フラグを付けない）。不正な文字は null。

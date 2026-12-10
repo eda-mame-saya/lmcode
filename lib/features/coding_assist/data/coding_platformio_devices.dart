@@ -3,11 +3,17 @@ import 'dart:io';
 import '../domain/coding_platformio.dart';
 import '../domain/coding_terminal_shell.dart';
 
-/// `pio device list --json-output`。ログインシェル経由（PATH は端末と同じ）。
+/// `pio device list --json-output`。ログインシェル経由。
+/// [pioExecutable] が空ならコマンド名 `pio`（PATH）。パスがあればそれを使う。
 abstract final class CodingPlatformioDevices {
-  static Future<List<CodingPlatformioSerialPort>> list() async {
+  static Future<List<CodingPlatformioSerialPort>> list({
+    String? pioExecutable,
+  }) async {
     final launch = CodingPlatformio.loginLaunch(
-      command: 'pio device list --json-output',
+      command: CodingPlatformio.deviceListCommand(
+        pioExecutable: pioExecutable,
+        operatingSystem: Platform.operatingSystem,
+      ),
       operatingSystem: Platform.operatingSystem,
       shellExecutable: CodingTerminalShell.executable(),
     );

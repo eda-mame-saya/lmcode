@@ -47,6 +47,7 @@
 | `app_color_overrides_light` | string (JSON) | ライト配色の上書き。`{ tokenId: ARGB int }`。空／欠落＝既定。実装: `AppThemeController` |
 | `app_color_overrides_dark` | string (JSON) | ダーク配色の上書き（同上） |
 | `dart_sdk_path` | string | 空＝PATH から `dart` 探索。正本: S11 §4.6 |
+| `pio_path` | string | PlatformIO の `pio`。空＝`~/.platformio/penv` の pio、無ければ PATH。正本: S11 §4.8 |
 | `web_proxy_mode` | string | `environment`（既定）／`direct`／`manual`。Agent の Web 取得用。正本: S11 §4.7 |
 | `web_proxy_host` | string | 手動指定時のプロキシホスト（スキーム・ポートなし） |
 | `web_proxy_port` | int | 手動指定時のポート。既定 8080 |
@@ -66,6 +67,7 @@
 
 | 日付 | 内容 |
 |------|------|
+| 2026-12-08 | `pio_path`（S11 §4.8）を追加 |
 | 2026-11-30 | `local_llm_coding_context_size` の注記を運用パターン展開に追随 |
 | 2026-11-29 | `app_theme_preset`（配色系統）・`app_theme_high_contrast` を追加 |
 | 2026-11-06 | `coding_custom_prompts`（S17）を追加 |

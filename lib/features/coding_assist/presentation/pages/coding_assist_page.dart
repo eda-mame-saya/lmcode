@@ -27,6 +27,7 @@ import '../../../../core/theme/app_theme_controller.dart';
 import '../../../../core/theme/app_theme_presets.dart';
 import '../../../../core/widgets/app_color_picker_dialog.dart';
 import '../../../../core/widgets/brand_confirm_dialog.dart';
+import '../../domain/coding_agent_map.dart';
 import '../../domain/coding_auto_sleep.dart';
 import '../../domain/coding_debug_exchange.dart';
 import '../../domain/coding_harness_settings.dart';
@@ -34,6 +35,7 @@ import '../../domain/coding_agent_flow.dart';
 import '../../domain/coding_image_prompt.dart';
 import '../../domain/coding_agent_progress.dart';
 import '../../domain/coding_pattern.dart';
+import '../../data/coding_pio_resolver.dart';
 import '../../domain/coding_platformio.dart';
 import '../../domain/coding_retrieve_policy.dart';
 import '../../domain/coding_screen_design_card.dart';
@@ -429,9 +431,25 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
       }
       return;
     }
-    if (_clangdRoot == root && _clangdLsp.attachedRoot == root) return;
+    String? pio;
+    try {
+      final settings = await getIt<GetConnectionSettings>()();
+      if (!mounted) return;
+      pio = await CodingPioResolver.resolve(settings.pioPath);
+    } catch (_) {
+      pio = await CodingPioResolver.resolve(null);
+    }
+    if (!mounted) return;
+    if (_clangdRoot == root &&
+        _clangdLsp.attachedRoot == root &&
+        _clangdLsp.pioExecutable == pio) {
+      return;
+    }
     _clangdRoot = root;
-    await _clangdLsp.attachWorkspace(workspaceRoot: root);
+    await _clangdLsp.attachWorkspace(
+      workspaceRoot: root,
+      pioExecutable: pio,
+    );
   }
 
   void _onEditorSelectionChanged() {
@@ -449,7 +467,12 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
     // S11 でモデル／SDK が変わっている可能性があるので戻ったら再同期する。
     _lspDartKey = null;
     _lspSwiftKey = null;
+    _clangdRoot = null;
+    await _clangdLsp.detach();
+    if (!mounted) return;
     await _loadCustomModels();
+    if (!context.mounted) return;
+    await _syncClangd(context.read<CodingAssistBloc>().state);
     if (!context.mounted) return;
     context.read<CodingAssistBloc>().add(const CodingAssistStarted());
   }
@@ -1262,6 +1285,16 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
                       swiftScheme: _swiftLsp.selectedScheme,
                       onSelectSwiftScheme: (scheme) {
                         _swiftLsp.selectScheme(scheme);
+                      },
+                      onStartLlm: () {
+                        context.read<CodingAssistBloc>().add(
+                          const CodingAssistLlmStartRequested(),
+                        );
+                      },
+                      onStopLlm: () {
+                        context.read<CodingAssistBloc>().add(
+                          const CodingAssistLlmStopRequested(),
+                        );
                       },
                     ),
                   ],

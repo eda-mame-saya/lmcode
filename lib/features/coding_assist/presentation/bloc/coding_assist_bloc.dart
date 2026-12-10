@@ -12,6 +12,7 @@ import '../../../api_settings/domain/entities/strata_connection_settings.dart';
 import '../../../api_settings/domain/usecases/get_connection_settings.dart';
 import '../../../api_settings/domain/usecases/save_connection_settings.dart';
 import '../../../generative_ai/data/coding_llm_sidecar_coordinator.dart';
+import '../../../generative_ai/data/coding_llm_sidecar_session.dart';
 import '../../../generative_ai/data/local_llm_client.dart';
 import '../../../generative_ai/data/local_llm_server_launcher.dart';
 import '../../../generative_ai/data/strata_server_launcher.dart';
@@ -69,12 +70,16 @@ import '../../domain/coding_text_file.dart';
 import '../../domain/coding_untitled_file.dart';
 import '../../domain/coding_folder_expansion.dart';
 import '../../domain/coding_user_history_view.dart';
+import '../../domain/coding_agent_map.dart';
 import '../../domain/coding_novel_keywords.dart';
 import '../../domain/coding_workspace_kind.dart';
 import '../../domain/coding_workspace_scan.dart';
 import '../../domain/coding_workspace_session.dart';
 import '../../domain/entities/coding_assist_entities.dart';
 import '../../domain/repositories/coding_assist_repository.dart';
+import '../../../log_investigate/data/log_investigate_store.dart';
+import '../../../log_investigate/domain/log_investigate_models.dart';
+import '../../../log_investigate/domain/log_investigate_tools.dart';
 import '../prompt/coding_assist_prompts.dart';
 import 'coding_assist_event.dart';
 import 'coding_assist_state.dart';
@@ -91,6 +96,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     required LocalLlmServerLauncher localLlmServerLauncher,
     required StrataServerLauncher strataServerLauncher,
     required CodingLlmSidecarCoordinator sidecarCoordinator,
+    required CodingLlmSidecarSession sidecarSession,
     required CodingUiSettingsLocalDataSource uiSettingsLocalDataSource,
   }) : _repository = repository,
        _getConnectionSettings = getConnectionSettings,
@@ -99,6 +105,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
        _localLlmServerLauncher = localLlmServerLauncher,
        _strataServerLauncher = strataServerLauncher,
        _sidecarCoordinator = sidecarCoordinator,
+       _sidecarSession = sidecarSession,
        _uiSettingsLocalDataSource = uiSettingsLocalDataSource,
        super(const CodingAssistState()) {
     on<CodingAssistStarted>(_onStarted);
@@ -165,6 +172,8 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     on<CodingAssistRerunLastUserRequested>(_onRerunLastUser);
     on<CodingAssistRevokeLastTurnRequested>(_onRevokeLastTurn);
     on<CodingAssistCodingModelChanged>(_onCodingModelChanged);
+    on<CodingAssistLlmStartRequested>(_onLlmStartRequested);
+    on<CodingAssistLlmStopRequested>(_onLlmStopRequested);
     on<CodingAssistCodingThinkingChanged>(_onCodingThinkingChanged);
     on<CodingAssistStrataThinkingEffortChanged>(_onStrataThinkingEffortChanged);
     on<CodingAssistAgentAutoRunChanged>(_onAgentAutoRunChanged);
@@ -189,6 +198,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     on<CodingAssistCompactContextRequested>(_onCompactContext);
     on<CodingAssistErrorConsumed>(_onErrorConsumed);
     on<CodingAssistRefreshWorkspaceRequested>(_onRefreshWorkspace);
+    on<CodingAssistGenerateAgentMapRequested>(_onGenerateAgentMap);
     on<CodingAssistReloadActiveTabFromDiskRequested>(
       _onReloadActiveTabFromDisk,
     );
@@ -203,15 +213,30 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     on<CodingAssistSyncTabContentsRequested>(_onSyncTabContents);
     on<CodingAssistRemoveRecentWorkspaceRequested>(_onRemoveRecentWorkspace);
     on<CodingAssistFolderExpansionCaptured>(_onFolderExpansionCaptured);
+    on<CodingAssistAgentPaneModeChanged>(_onAgentPaneModeChanged);
+    on<CodingAssistLogPackImportRequested>(_onLogPackImport);
+    on<CodingAssistLogPackSelected>(_onLogPackSelected);
+    on<CodingAssistLogSavedQueryRunRequested>(_onLogSavedQueryRun);
+    on<CodingAssistLogSavedQuerySaveRequested>(_onLogSavedQuerySave);
   }
 
   final CodingAssistRepository _repository;
+  final LogInvestigateStore _logStore = LogInvestigateStore();
+
+  /// モード切替時に退避するコーディング／ログ会話。
+  CodingThread? _parkedCodingThread;
+  String _parkedCodingDraft = '';
+  CodingThread? _parkedLogThread;
+  String _parkedLogDraft = '';
+
+  static const _logInvestigateWorkspaceKey = '__log_investigate__';
   final GetConnectionSettings _getConnectionSettings;
   final SaveConnectionSettings _saveConnectionSettings;
   final LocalLlmClient _localLlmClient;
   final LocalLlmServerLauncher _localLlmServerLauncher;
   final StrataServerLauncher _strataServerLauncher;
   final CodingLlmSidecarCoordinator _sidecarCoordinator;
+  final CodingLlmSidecarSession _sidecarSession;
   final CodingUiSettingsLocalDataSource _uiSettingsLocalDataSource;
 
   bool _cancelRequested = false;
@@ -237,6 +262,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
   Future<void> close() {
     _autoSleepTimer?.cancel();
     autoSleepArmedNow.dispose();
+    _logStore.closeAll();
     return super.close();
   }
 
@@ -504,6 +530,27 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     CodingHarnessSettings? harness,
     bool? failContext,
   }) {
+    if (state.isLogInvestigateMode) {
+      final packId = state.selectedLogPackId ?? '';
+      final packName = state.logPackSummaries
+          .where((p) => p.id == packId)
+          .map((p) => p.name)
+          .followedBy(const [''])
+          .first;
+      final buf = StringBuffer(logInvestigateSystemPromptBuiltIn.trim())
+        ..writeln()
+        ..writeln(logInvestigateToolPromptBuiltIn.trim());
+      if (packId.isNotEmpty) {
+        buf
+          ..writeln()
+          ..writeln('現在の Pack: $packName ($packId)');
+      } else {
+        buf
+          ..writeln()
+          ..writeln('Pack 未選択。ユーザーに取り込み／選択を促す。');
+      }
+      return buf.toString();
+    }
     final limits = harness ?? state.harness;
     final resolved = index ?? state.index;
     final kind = resolved?.kind ?? CodingWorkspaceKind.generic;
@@ -595,6 +642,12 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         buf
           ..writeln('ファイル樹（要約）:')
           ..writeln(treeHint);
+      }
+      final mapSnippet = CodingAgentMapReader.readIndexSnippetSync(root);
+      if (mapSnippet != null && mapSnippet.trim().isNotEmpty) {
+        buf
+          ..writeln('実装マップ:')
+          ..writeln(mapSnippet.trim());
       }
       if (_symbolMap.isNotEmpty) {
         buf
@@ -946,13 +999,15 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       strata = settings.strata;
       codingBackend = settings.codingBackend;
 
-      final needSidecar =
-          codingBackend == CodingLlmBackend.strata || llm.enabled;
+      final wantSidecar = _sidecarSession.wantRunning;
+      final needSidecar = wantSidecar &&
+          (codingBackend == CodingLlmBackend.strata || llm.enabled);
       // モデル待ちで画面全体を塞がない。ステータスだけ起動中にし、設定へは行ける。
       emit(
         state.copyWith(
           isLoading: false,
           isLlmBusy: needSidecar,
+          sidecarReady: _sidecarSession.isReady,
           localLlm: llm,
           strata: strata,
           codingBackend: codingBackend,
@@ -968,27 +1023,37 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
           indentSize: indentSize,
           novelSettings: novelSettings,
           promptFavorites: promptFavorites,
-          agentStatusMessage: needSidecar
+          agentStatusMessage: !wantSidecar
+              ? 'ローカルLLMは未起動（フッターから起動可）'
+              : needSidecar
               ? (codingBackend == CodingLlmBackend.strata
                     ? 'Strata を起動中（llama 停止）…'
                     : 'コーディング用モデルを起動中…')
               : 'ローカルLLMがOFFです',
         ),
       );
-      final sidecar = await _sidecarCoordinator.apply(
-        settings: settings,
-        onStatus: (message) {
-          debugPrint('[CodingLlm] $message');
-        },
-      );
-      mtpDraft = sidecar.llamaDraft;
-      loadedMmproj = sidecar.llamaMmproj;
-      strataCtx = sidecar.strataContextSize;
-      if (codingBackend == CodingLlmBackend.strata) {
-        strata = strata.copyWith(enabled: true);
-      }
-      if (sidecar.error != null) {
-        error = sidecar.error;
+      if (wantSidecar) {
+        final sidecar = await _sidecarCoordinator.apply(
+          settings: settings,
+          onStatus: (message) {
+            debugPrint('[CodingLlm] $message');
+          },
+        );
+        _sidecarSession.markFromApply(
+          result: sidecar,
+          backend: codingBackend,
+        );
+        mtpDraft = sidecar.llamaDraft;
+        loadedMmproj = sidecar.llamaMmproj;
+        strataCtx = sidecar.strataContextSize;
+        if (codingBackend == CodingLlmBackend.strata) {
+          strata = strata.copyWith(enabled: true);
+        }
+        if (sidecar.error != null) {
+          error = sidecar.error;
+        }
+      } else {
+        _sidecarSession.isReady = false;
       }
     } catch (e) {
       error = '設定の読込に失敗: $e';
@@ -1003,14 +1068,18 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
 
     if (epoch != _sidecarEpoch) return;
 
-    final agentReady = switch (codingBackend) {
-      CodingLlmBackend.llamaCpp => llm.isCodingUsable,
-      CodingLlmBackend.strata => strata.hasEndpoint,
-    };
+    final sidecarReady = _sidecarSession.isReady;
+    final agentReady = sidecarReady &&
+        switch (codingBackend) {
+          CodingLlmBackend.llamaCpp => llm.isCodingUsable,
+          CodingLlmBackend.strata => strata.hasEndpoint,
+        };
     final effectiveStrataCtx = (strataCtx != null && strataCtx > 0)
         ? strataCtx
         : StrataPresets.defaultContextSize;
-    final statusMessage = error != null
+    final statusMessage = !_sidecarSession.wantRunning
+        ? 'ローカルLLMは未起動（フッターから起動可）'
+        : error != null
         ? 'モデルの起動に失敗しました'
         : !agentReady
         ? (codingBackend == CodingLlmBackend.strata
@@ -1030,6 +1099,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       state.copyWith(
         isLoading: false,
         isLlmBusy: false,
+        sidecarReady: sidecarReady,
         localLlm: llm,
         strata: strata,
         codingBackend: codingBackend,
@@ -1066,6 +1136,140 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       ),
     );
     symbolIndex?.applyHarness(state.harness);
+  }
+
+  Future<void> _onLlmStartRequested(
+    CodingAssistLlmStartRequested event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    if (state.isGenerating || state.isLlmBusy || state.sidecarReady) return;
+    final epoch = ++_sidecarEpoch;
+    emit(
+      state.copyWith(
+        isLlmBusy: true,
+        agentStatusMessage: state.codingBackend == CodingLlmBackend.strata
+            ? 'Strata を起動中…'
+            : 'コーディング用モデルを起動中…',
+        clearError: true,
+      ),
+    );
+    try {
+      final sidecar = await _sidecarSession.start(
+        onStatus: (message) {
+          debugPrint('[CodingLlm] $message');
+          if (!emit.isDone && epoch == _sidecarEpoch) {
+            emit(state.copyWith(isLlmBusy: true, agentStatusMessage: message));
+          }
+        },
+      );
+      if (epoch != _sidecarEpoch || emit.isDone) return;
+      final settings = await _getConnectionSettings();
+      final llm = settings.localLlm;
+      var strata = settings.strata;
+      final codingBackend = settings.codingBackend;
+      if (codingBackend == CodingLlmBackend.strata) {
+        strata = strata.copyWith(enabled: true);
+      }
+      final strataCtx = sidecar.strataContextSize;
+      final effectiveStrataCtx = (strataCtx != null && strataCtx > 0)
+          ? strataCtx
+          : StrataPresets.defaultContextSize;
+      final ready = _sidecarSession.isReady;
+      final statusMessage = sidecar.error != null
+          ? 'モデルの起動に失敗しました'
+          : !ready
+          ? (codingBackend == CodingLlmBackend.strata
+                ? 'Strata の接続先が未設定です'
+                : 'ローカルLLMがOFFです')
+          : codingBackend == CodingLlmBackend.strata
+          ? 'Strata 準備完了（${strata.baseUrl}・ctx $effectiveStrataCtx）'
+          : sidecar.llamaDraft == null && sidecar.llamaMmproj == null
+          ? 'コーディング用モデル準備完了'
+          : [
+              if (sidecar.llamaDraft != null)
+                'MTP 下書き係を併用します（${sidecar.llamaDraft}）',
+              if (sidecar.llamaMmproj != null)
+                '画像入力: ${sidecar.llamaMmproj}',
+            ].join(' / ');
+      emit(
+        state.copyWith(
+          isLlmBusy: false,
+          sidecarReady: ready,
+          localLlm: llm,
+          strata: strata,
+          codingBackend: codingBackend,
+          strataContextSize: strataCtx,
+          clearStrataContextSize: strataCtx == null,
+          usedTokens: _estimateUsedTokens(
+            contextSize: codingBackend == CodingLlmBackend.strata
+                ? effectiveStrataCtx
+                : llm.codingContextSize,
+          ),
+          agentStatusMessage: statusMessage,
+          mtpDraftFileName: sidecar.llamaDraft,
+          clearMtpDraft: sidecar.llamaDraft == null,
+          loadedMmprojFileName: sidecar.llamaMmproj,
+          clearLoadedMmproj: sidecar.llamaMmproj == null,
+          errorMessage: sidecar.error,
+          clearError: sidecar.error == null,
+        ),
+      );
+    } catch (e) {
+      _sidecarSession.isReady = false;
+      if (epoch != _sidecarEpoch || emit.isDone) return;
+      emit(
+        state.copyWith(
+          isLlmBusy: false,
+          sidecarReady: false,
+          errorMessage: 'ローカルLLMの起動に失敗: $e',
+          agentStatusMessage: 'モデルの起動に失敗しました',
+        ),
+      );
+    }
+  }
+
+  Future<void> _onLlmStopRequested(
+    CodingAssistLlmStopRequested event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    if (state.isGenerating || state.isLlmBusy || !state.sidecarReady) return;
+    final epoch = ++_sidecarEpoch;
+    emit(
+      state.copyWith(
+        isLlmBusy: true,
+        agentStatusMessage: 'ローカルLLMを停止しています…',
+        clearError: true,
+      ),
+    );
+    try {
+      await _sidecarSession.stop(
+        onStatus: (message) {
+          debugPrint('[CodingLlm] $message');
+        },
+      );
+      if (epoch != _sidecarEpoch || emit.isDone) return;
+      emit(
+        state.copyWith(
+          isLlmBusy: false,
+          sidecarReady: false,
+          clearMtpDraft: true,
+          clearLoadedMmproj: true,
+          agentStatusMessage: 'ローカルLLMを停止しました（フッターから起動可）',
+        ),
+      );
+    } catch (e) {
+      _sidecarSession.wantRunning = false;
+      _sidecarSession.isReady = false;
+      if (epoch != _sidecarEpoch || emit.isDone) return;
+      emit(
+        state.copyWith(
+          isLlmBusy: false,
+          sidecarReady: false,
+          errorMessage: 'ローカルLLMの停止に失敗: $e',
+          agentStatusMessage: 'ローカルLLMの停止に失敗しました',
+        ),
+      );
+    }
   }
 
   Future<void> _onAutoSleepSettingsChanged(
@@ -1449,6 +1653,26 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         emit(state.copyWith(localLlm: llm));
         return;
       }
+      if (!_sidecarSession.wantRunning) {
+        final used = _estimateUsedTokens(
+          harness: harness,
+          contextSize: llm.codingContextSize,
+        );
+        emit(
+          state.copyWith(
+            localLlm: llm,
+            usedTokens: used,
+            warningLevel: _warningFor(
+              used,
+              harness: harness,
+              contextSize: llm.codingContextSize,
+            ),
+            agentStatusMessage:
+                'パターン: $label（設定保存・停止中のためサーバ未反映）',
+          ),
+        );
+        return;
+      }
       emit(
         state.copyWith(
           isLlmBusy: true,
@@ -1468,6 +1692,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         },
       );
       if (emit.isDone) return;
+      _sidecarSession.isReady = true;
       final used = _estimateUsedTokens(
         harness: harness,
         contextSize: llm.codingContextSize,
@@ -1476,6 +1701,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         state.copyWith(
           localLlm: llm,
           isLlmBusy: false,
+          sidecarReady: true,
           usedTokens: used,
           warningLevel: _warningFor(
             used,
@@ -4000,14 +4226,17 @@ $avoid$guidance
     List<({String path, String body})> preloadReads = const [],
     bool failContext = false,
   }) async {
+    final isLog = state.isLogInvestigateMode;
     final root = state.workspaceRoot;
     final thread = state.thread;
-    if (userText.trim().isEmpty || root == null || thread == null) return;
+    if (userText.trim().isEmpty || thread == null) return;
+    if (!isLog && root == null) return;
     if (!state.isAgentLlmUsable) {
       emit(state.copyWith(errorMessage: 'コーディング用 LLM が利用できません'));
       return;
     }
     if (state.isGenerating) return;
+    final effectiveRoot = root ?? _logInvestigateWorkspaceKey;
 
     await _refreshSymbolMap();
 
@@ -4186,28 +4415,63 @@ $avoid$guidance
             codingExtractHttpUrls(state.draft).isNotEmpty,
         failContext: _agentTurnFailContext,
       );
-      final docsFetcher = caps.docs
-          ? CodingLibraryDocsFetcher(workspaceRoot: root)
+      final docsFetcher = !isLog && caps.docs
+          ? CodingLibraryDocsFetcher(workspaceRoot: effectiveRoot)
           : null;
-      final urlFetcher = caps.fetchUrl ? CodingUrlFetcher() : null;
-      final communityFetcher = caps.community
+      final urlFetcher = !isLog && caps.fetchUrl ? CodingUrlFetcher() : null;
+      final communityFetcher = !isLog && caps.community
           ? CodingCommunitySearchFetcher()
           : null;
-      final registryChecker = caps.docs
-          ? CodingRegistryApiChecker(workspaceRoot: root)
+      final registryChecker = !isLog && caps.docs
+          ? CodingRegistryApiChecker(workspaceRoot: effectiveRoot)
           : null;
       final localRagStore = CodingLocalRagStore();
+      final logPackId = state.selectedLogPackId ?? '';
       final tools = CodingAgentTools(
-        root,
-        folders: state.workspaceFolders.length > 1
-            ? state.workspaceFolders
-            : const [],
-        indexedFiles: _qualifiedRelativeFiles(),
-        indexedDirectories: _qualifiedRelativeDirectories(),
+        effectiveRoot,
+        folders: isLog
+            ? const []
+            : (state.workspaceFolders.length > 1
+                  ? state.workspaceFolders
+                  : const []),
+        indexedFiles: isLog ? const [] : _qualifiedRelativeFiles(),
+        indexedDirectories: isLog ? const [] : _qualifiedRelativeDirectories(),
         rootLabel: index?.rootLabel,
-        openBuffers: openBuffers,
-        symbols: symbolIndex,
-        webLibraryDocsEnabled: caps.docs,
+        openBuffers: isLog ? const {} : openBuffers,
+        symbols: isLog ? null : symbolIndex,
+        webLibraryDocsEnabled: !isLog && caps.docs,
+        logInvestigateOnly: isLog,
+        logRetrieveFetch: !isLog
+            ? null
+            : ({
+                required String query,
+                String? level,
+                String? logStream,
+                String? from,
+                String? to,
+                int? limit,
+              }) {
+                return logInvestigateRetrieve(
+                  store: _logStore,
+                  packId: logPackId,
+                  query: query,
+                  level: level,
+                  logStream: logStream,
+                  from: from,
+                  to: to,
+                  limit: limit ?? logInvestigateRetrieveMaxHits,
+                );
+              },
+        logOpenChunkFetch: !isLog
+            ? null
+            : ({required String id, int? context}) {
+                return logInvestigateOpenChunk(
+                  store: _logStore,
+                  packId: logPackId,
+                  id: id,
+                  context: context ?? 2,
+                );
+              },
         libraryDocsFetch: docsFetcher == null
             ? null
             : ({
@@ -4228,36 +4492,38 @@ $avoid$guidance
             : ({required String url, int? maxChars}) {
                 return urlFetcher.fetch(url: url, maxChars: maxChars);
               },
-        capabilities: caps,
+        capabilities: isLog ? null : caps,
         communitySearchFetch: communityFetcher == null
             ? null
             : ({required String query, String channel = 'auto'}) {
                 return communityFetcher.search(query: query, channel: channel);
               },
-        localRetrieveFetch: !caps.localWorkspace
+        localRetrieveFetch: isLog || !caps.localWorkspace
             ? null
             : ({required String query}) async {
-                final indexer = CodingLocalRagIndexer(workspaceRoot: root);
+                final indexer = CodingLocalRagIndexer(
+                  workspaceRoot: effectiveRoot,
+                );
                 final chunks = await indexer.build(
                   index?.relativeFiles ?? const [],
                 );
                 return codingLocalRetrieve(query: query, chunks: chunks);
               },
-        saveUpstreamMemo: !caps.localMemos
+        saveUpstreamMemo: isLog || !caps.localMemos
             ? null
             : ({required String title, required String body}) async {
                 final memos = await localRagStore.saveMemo(
-                  workspaceRoot: root,
+                  workspaceRoot: effectiveRoot,
                   title: title,
                   body: body,
                 );
                 return '保存しました（${memos.length} 件中の1件）\n'
                     'title: $title\n---\n$body';
               },
-        retrieveUpstreamMemo: !caps.localMemos
+        retrieveUpstreamMemo: isLog || !caps.localMemos
             ? null
             : ({required String query}) async {
-                final memos = await localRagStore.loadMemos(root);
+                final memos = await localRagStore.loadMemos(effectiveRoot);
                 return codingRetrieveUpstreamMemos(query: query, memos: memos);
               },
         registryApiCheck: registryChecker == null
@@ -4314,7 +4580,9 @@ $avoid$guidance
                 '終わらない長考は失敗とみなす。'
           : system;
       final omitReadFile = state.localLlm.codingAutoOmitsReadFile;
-      final streamSystem = omitReadFile
+      final streamSystem = isLog
+          ? baseSystem
+          : omitReadFile
           ? '$baseSystem\n\n$codingAutoExecuteNoReadFileSuffix'
           : autoExecute
           ? '$baseSystem\n\n$codingAutoExecuteAllowReadFileSuffix'
@@ -4504,7 +4772,10 @@ $avoid$guidance
               parsed.patches.isNotEmpty &&
               parsed.toolCalls.isEmpty &&
               caps.docs) {
-            final misses = await _registryApiGuardMisses(root, parsed.patches);
+            final misses = await _registryApiGuardMisses(
+              effectiveRoot,
+              parsed.patches,
+            );
             if (misses.isNotEmpty) {
               registryGuardRetried = true;
               pending = pendingBeforePatches;
@@ -8546,6 +8817,32 @@ $avoid$guidance
     CodingAssistNewThreadRequested event,
     Emitter<CodingAssistState> emit,
   ) async {
+    if (state.isLogInvestigateMode) {
+      final thread = CodingThread(
+        id: const Uuid().v4(),
+        title: CodingThread.placeholderTitle,
+        workspaceRootPath: _logInvestigateWorkspaceKey,
+        messages: const [],
+        updatedAt: DateTime.now(),
+      );
+      _parkedLogThread = thread;
+      emit(
+        state.copyWith(
+          thread: thread,
+          pendingPatches: const [],
+          draft: '',
+          bumpDraftEpoch: true,
+          streamingText: '',
+          isHistoryOpen: false,
+          isEditingLastUser: false,
+          clearAppliedPromptActions: true,
+          clearError: true,
+          usedTokens: 0,
+          warningLevel: CodingContextWarningLevel.none,
+        ),
+      );
+      return;
+    }
     final root = state.workspaceRoot;
     if (root == null) return;
     _resetFlutterVerifyCycle();
@@ -9143,6 +9440,23 @@ $avoid$guidance
       );
       await _saveConnectionSettings(settings.copyWith(localLlm: llm));
       if (emit.isDone) return;
+      if (!_sidecarSession.wantRunning) {
+        final used = _estimateUsedTokens(contextSize: llm.codingContextSize);
+        var warn = _warningFor(used, contextSize: llm.codingContextSize);
+        if (state.thread?.compactedSummary != null &&
+            warn != CodingContextWarningLevel.block) {
+          warn = CodingContextWarningLevel.compacted;
+        }
+        emit(
+          state.copyWith(
+            localLlm: llm,
+            usedTokens: used,
+            warningLevel: warn,
+            agentStatusMessage: 'モデル設定を保存（停止中のためサーバ未反映）',
+          ),
+        );
+        return;
+      }
       emit(state.copyWith(isLlmBusy: true, agentStatusMessage: 'モデル切替中…'));
       busy = true;
       final launched = await _localLlmServerLauncher.applySettings(
@@ -9151,6 +9465,7 @@ $avoid$guidance
         isHealthy: _localLlmClient.isReachable,
       );
       if (emit.isDone) return;
+      _sidecarSession.isReady = true;
       final used = _estimateUsedTokens(contextSize: llm.codingContextSize);
       var warn = _warningFor(used, contextSize: llm.codingContextSize);
       if (state.thread?.compactedSummary != null &&
@@ -9161,6 +9476,7 @@ $avoid$guidance
         state.copyWith(
           localLlm: llm,
           isLlmBusy: false,
+          sidecarReady: true,
           usedTokens: used,
           warningLevel: warn,
           agentStatusMessage: _launchStatus(llm, launched),
@@ -9195,6 +9511,17 @@ $avoid$guidance
       if (previous.codingThinkingEnabled == event.enabled) return;
       final llm = previous.copyWith(codingThinkingEnabled: event.enabled);
       await _saveConnectionSettings(settings.copyWith(localLlm: llm));
+      if (!_sidecarSession.wantRunning) {
+        emit(
+          state.copyWith(
+            localLlm: llm,
+            agentStatusMessage: event.enabled
+                ? '思考モード: ON（停止中のためサーバ未反映）'
+                : '思考モード: OFF（停止中のためサーバ未反映）',
+          ),
+        );
+        return;
+      }
       emit(
         state.copyWith(
           isLlmBusy: true,
@@ -9212,10 +9539,12 @@ $avoid$guidance
           }
         },
       );
+      _sidecarSession.isReady = true;
       emit(
         state.copyWith(
           localLlm: llm,
           isLlmBusy: false,
+          sidecarReady: true,
           agentStatusMessage: event.enabled ? '思考モード: ON' : '思考モード: OFF',
           mtpDraftFileName: launched.mtpDraftFileName,
           clearMtpDraft: launched.mtpDraftFileName == null,
@@ -9474,6 +9803,133 @@ $avoid$guidance
     Emitter<CodingAssistState> emit,
   ) {
     emit(state.copyWith(clearError: true));
+  }
+
+  Future<void> _onGenerateAgentMap(
+    CodingAssistGenerateAgentMapRequested event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    final root = state.workspaceRoot;
+    if (root == null) return;
+    final withLlm = event.mode == CodingAgentMapGenerateMode.withLlm;
+    if (withLlm) {
+      if (state.isGenerating || state.isLlmBusy) {
+        emit(
+          state.copyWith(
+            errorMessage: 'Agent 実行中は LLM 実装マップを開始できません',
+            clearWorkspaceStatus: true,
+          ),
+        );
+        return;
+      }
+      if (!state.sidecarReady) {
+        emit(
+          state.copyWith(
+            errorMessage: 'ローカル LLM が未起動です。フッターから起動してください',
+            clearWorkspaceStatus: true,
+          ),
+        );
+        return;
+      }
+      final chat = state.agentChatSettings(
+        strataModelId: _strataServerLauncher.resolvedModelId,
+      );
+      if (!chat.hasEndpoint) {
+        emit(
+          state.copyWith(
+            errorMessage: 'コーディング用 LLM の接続先が未設定です',
+            clearWorkspaceStatus: true,
+          ),
+        );
+        return;
+      }
+    }
+
+    emit(
+      state.copyWith(
+        workspaceStatusMessage: withLlm
+            ? '実装マップを生成中（骨格）…'
+            : '実装マップを生成中…',
+        isLlmBusy: withLlm ? true : null,
+        clearError: true,
+      ),
+    );
+    try {
+      var index = state.index;
+      if (index == null || index.rootPath != root) {
+        index = await _scanWorkspace(root);
+      }
+      var built = CodingAgentMapBuilder.build(index);
+      await CodingAgentMapWriter.write(root, built);
+
+      if (withLlm) {
+        final chat = state.agentChatSettings(
+          strataModelId: _strataServerLauncher.resolvedModelId,
+        );
+        final modules = <CodingAgentMapModule>[];
+        final total = built.modules.length;
+        var enrichedCount = 0;
+        for (var i = 0; i < built.modules.length; i++) {
+          final module = built.modules[i];
+          emit(
+            state.copyWith(
+              workspaceStatusMessage:
+                  '実装マップ LLM（${i + 1}/$total） ${module.id}…',
+              isLlmBusy: true,
+            ),
+          );
+          try {
+            final excerpts = await CodingAgentMapEnricher.loadExcerpts(
+              root,
+              module.files,
+            );
+            final prompt = CodingAgentMapEnricher.userPrompt(
+              kind: built.wsKind,
+              module: module,
+              fileExcerpts: excerpts,
+            );
+            final reply = await _localLlmClient.chat(
+              settings: chat,
+              prompt: prompt,
+              systemPrompt: CodingAgentMapEnricher.systemPrompt,
+              maxTokens: 1024,
+            );
+            final parsed = CodingAgentMapEnricher.parseReply(reply);
+            if (parsed == null) {
+              modules.add(module);
+            } else {
+              modules.add(CodingAgentMapEnricher.apply(module, parsed));
+              enrichedCount++;
+            }
+          } catch (_) {
+            // 1 module 失敗でも残りを続ける。骨格のまま残す。
+            modules.add(module);
+          }
+        }
+        built = built.withModules(modules, llmEnriched: enrichedCount > 0);
+        await CodingAgentMapWriter.write(root, built);
+      }
+
+      final scanned = await _scanWorkspace(root);
+      final label = withLlm
+          ? '実装マップ更新（LLM ${built.modules.length} modules）'
+          : '実装マップ更新（${built.modules.length} modules）';
+      emit(
+        _withFolderIndex(state, root, scanned).copyWith(
+          workspaceStatusMessage: label,
+          isLlmBusy: false,
+          clearError: true,
+        ),
+      );
+    } catch (e) {
+      emit(
+        state.copyWith(
+          errorMessage: '実装マップの生成に失敗: $e',
+          isLlmBusy: false,
+          clearWorkspaceStatus: true,
+        ),
+      );
+    }
   }
 
   Future<void> _onRefreshWorkspace(
@@ -10061,6 +10517,185 @@ $avoid$guidance
     if (name == '.' || name == '..') return null;
     if (name.contains('..')) return null;
     return name;
+  }
+
+  Future<void> _reloadLogInvestigateMeta(Emitter<CodingAssistState> emit) async {
+    try {
+      await _logStore.ensureRoot();
+      final index = await _logStore.loadIndex();
+      final queries = await _logStore.loadQueries();
+      emit(
+        state.copyWith(
+          selectedLogPackId: index.selectedPackId,
+          logPackSummaries: index.packs,
+          logSavedQueries: queries,
+        ),
+      );
+    } catch (e) {
+      emit(state.copyWith(errorMessage: 'ログ調査の読込に失敗: $e'));
+    }
+  }
+
+  Future<void> _onAgentPaneModeChanged(
+    CodingAssistAgentPaneModeChanged event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    if (state.isGenerating) return;
+    final next = event.logInvestigate
+        ? LogInvestigateAgentPaneMode.logInvestigate
+        : LogInvestigateAgentPaneMode.coding;
+    if (next == state.agentPaneMode) return;
+
+    if (state.isLogInvestigateMode) {
+      _parkedLogThread = state.thread;
+      _parkedLogDraft = state.draft;
+    } else {
+      _parkedCodingThread = state.thread;
+      _parkedCodingDraft = state.draft;
+    }
+
+    if (next == LogInvestigateAgentPaneMode.logInvestigate) {
+      var logThread = _parkedLogThread;
+      logThread ??= CodingThread(
+        id: const Uuid().v4(),
+        title: CodingThread.placeholderTitle,
+        workspaceRootPath: _logInvestigateWorkspaceKey,
+        messages: const [],
+        updatedAt: DateTime.now(),
+      );
+      emit(
+        state.copyWith(
+          agentPaneMode: next,
+          thread: logThread,
+          draft: _parkedLogDraft,
+          bumpDraftEpoch: true,
+          clearAppliedPromptActions: true,
+          pendingPatches: const [],
+          isHistoryOpen: false,
+          clearError: true,
+        ),
+      );
+      await _reloadLogInvestigateMeta(emit);
+    } else {
+      final codingThread = _parkedCodingThread ?? state.thread;
+      emit(
+        state.copyWith(
+          agentPaneMode: next,
+          thread: codingThread,
+          draft: _parkedCodingDraft,
+          bumpDraftEpoch: true,
+          clearAppliedPromptActions: true,
+          isHistoryOpen: false,
+          clearError: true,
+        ),
+      );
+    }
+  }
+
+  Future<void> _onLogPackImport(
+    CodingAssistLogPackImportRequested event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    emit(state.copyWith(agentStatusMessage: 'ログを取り込み中…', clearError: true));
+    try {
+      final meta = await _logStore.importExport(
+        filePath: event.filePath,
+        name: event.name,
+      );
+      final index = await _logStore.loadIndex();
+      final queries = await _logStore.loadQueries();
+      emit(
+        state.copyWith(
+          selectedLogPackId: meta.id,
+          logPackSummaries: index.packs,
+          logSavedQueries: queries,
+          agentStatusMessage: '取り込み完了: ${meta.name}（${meta.chunkCount} 件）',
+        ),
+      );
+    } catch (e) {
+      emit(
+        state.copyWith(
+          errorMessage: '取り込み失敗: $e',
+          clearAgentStatus: true,
+        ),
+      );
+    }
+  }
+
+  Future<void> _onLogPackSelected(
+    CodingAssistLogPackSelected event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    final id = event.packId.trim();
+    if (id.isEmpty) return;
+    final index = await _logStore.loadIndex();
+    await _logStore.saveIndex(
+      LogInvestigateIndex(selectedPackId: id, packs: index.packs),
+    );
+    emit(state.copyWith(selectedLogPackId: id, clearError: true));
+  }
+
+  Future<void> _onLogSavedQueryRun(
+    CodingAssistLogSavedQueryRunRequested event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    final q = state.logSavedQueries
+        .where((e) => e.id == event.queryId)
+        .firstOrNull;
+    if (q == null) {
+      emit(state.copyWith(errorMessage: '定型クエリが見つかりません'));
+      return;
+    }
+    final packId = state.selectedLogPackId;
+    if (packId == null || packId.isEmpty) {
+      emit(state.copyWith(errorMessage: 'Pack を選択してください'));
+      return;
+    }
+    final range = LogInvestigateStore.resolveRelativeTime(q.relativeTimeRange);
+    final result = await logInvestigateRetrieve(
+      store: _logStore,
+      packId: packId,
+      query: q.query,
+      level: q.level,
+      logStream: q.logStream,
+      from: range.from?.toIso8601String(),
+      to: range.to?.toIso8601String(),
+    );
+    final draft =
+        '【定型調査: ${q.name}】\nクエリ: ${q.query}\n\n$result\n\n上記の結果を日本語で要約・解説してください。';
+    emit(state.copyWith(draft: draft, bumpDraftEpoch: true, clearError: true));
+  }
+
+  Future<void> _onLogSavedQuerySave(
+    CodingAssistLogSavedQuerySaveRequested event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    final name = event.name.trim();
+    final query = event.query.trim();
+    if (name.isEmpty || query.isEmpty) {
+      emit(state.copyWith(errorMessage: '名前とクエリを入力してください'));
+      return;
+    }
+    final now = DateTime.now().toUtc();
+    await _logStore.saveQuery(
+      LogSavedQuery(
+        id: '',
+        name: name,
+        query: query,
+        relativeTimeRange: event.relativeTimeRange,
+        level: event.level,
+        createdAt: now,
+        updatedAt: now,
+      ),
+    );
+    final queries = await _logStore.loadQueries();
+    emit(
+      state.copyWith(
+        logSavedQueries: queries,
+        agentStatusMessage: '定型クエリを保存しました',
+        clearError: true,
+      ),
+    );
   }
 }
 

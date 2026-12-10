@@ -23,7 +23,7 @@ import '../bloc/api_settings_event.dart';
 import '../bloc/api_settings_state.dart';
 
 /// エンジン設定画面（画面ID: S11）。
-/// llama.cpp／Strata／Dart SDK パス
+/// llama.cpp／Strata／Dart SDK パス／PlatformIO の pio
 class ApiSettingsPage extends StatelessWidget {
   const ApiSettingsPage({super.key});
 
@@ -52,6 +52,7 @@ class _ApiSettingsViewState extends State<_ApiSettingsView> {
   final _strataRunConfigController = TextEditingController();
   final _strataModelIdController = TextEditingController();
   final _dartSdkPathController = TextEditingController();
+  final _pioPathController = TextEditingController();
   final _proxyHostController = TextEditingController();
   final _proxyPortController = TextEditingController();
   final _proxyUsernameController = TextEditingController();
@@ -91,6 +92,7 @@ class _ApiSettingsViewState extends State<_ApiSettingsView> {
     _strataRunConfigController.dispose();
     _strataModelIdController.dispose();
     _dartSdkPathController.dispose();
+    _pioPathController.dispose();
     _proxyHostController.dispose();
     _proxyPortController.dispose();
     _proxyUsernameController.dispose();
@@ -111,6 +113,7 @@ class _ApiSettingsViewState extends State<_ApiSettingsView> {
     _strataRunConfigController.text = strata.runConfigPath;
     _strataModelIdController.text = strata.modelId;
     _dartSdkPathController.text = state.settings.dartSdkPath;
+    _pioPathController.text = state.settings.pioPath;
     final proxy = state.settings.webProxy;
     _proxyHostController.text = proxy.host;
     _proxyPortController.text = state.webProxyPortText;
@@ -291,6 +294,10 @@ class _ApiSettingsViewState extends State<_ApiSettingsView> {
                                   const Divider(),
                                   const SizedBox(height: 24),
                                   _buildDartSdkSection(context, state),
+                                  const SizedBox(height: 24),
+                                  const Divider(),
+                                  const SizedBox(height: 24),
+                                  _buildPioSection(context, state),
                                   const SizedBox(height: 24),
                                   const Divider(),
                                   const SizedBox(height: 24),
@@ -783,6 +790,66 @@ class _ApiSettingsViewState extends State<_ApiSettingsView> {
                 _dartSdkPathController.text = dir;
                 context.read<ApiSettingsBloc>().add(
                       ApiSettingsDartSdkPathChanged(dir),
+                    );
+              },
+              child: const Text('参照…'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPioSection(BuildContext context, ApiSettingsState state) {
+    final textTheme = Theme.of(context).textTheme;
+    final colorScheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'コーディング : PlatformIO',
+          style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'pio の実行ファイル（空欄なら ~/.platformio/penv/bin/pio があればそれを使い、'
+          '無ければシェルの PATH の pio）。ビルド・書き込み・シリアル・補完用の compiledb で使います。'
+          '保存すると次の操作から反映されます。llama-server は再起動しません。',
+          style: textTheme.bodySmall?.copyWith(
+            color: colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _pioPathController,
+                decoration: InputDecoration(
+                  hintText: Platform.isWindows
+                      ? r'例: C:\Users\you\.platformio\penv\Scripts\pio.exe'
+                      : '例: /Users/you/.platformio/penv/bin/pio',
+                  border: const OutlineInputBorder(),
+                  isDense: true,
+                ),
+                onChanged: (value) => context.read<ApiSettingsBloc>().add(
+                      ApiSettingsPioPathChanged(value),
+                    ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton(
+              onPressed: () async {
+                final picked = await FilePicker.pickFiles(
+                  dialogTitle: 'pio 実行ファイルを選択',
+                  type: FileType.any,
+                  allowMultiple: false,
+                );
+                final path = picked?.files.single.path;
+                if (path == null || !context.mounted) return;
+                _pioPathController.text = path;
+                context.read<ApiSettingsBloc>().add(
+                      ApiSettingsPioPathChanged(path),
                     );
               },
               child: const Text('参照…'),

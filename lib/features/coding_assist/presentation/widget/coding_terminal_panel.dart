@@ -8,7 +8,10 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_pty/flutter_pty.dart';
 import 'package:xterm/xterm.dart';
 
+import '../../../../injection.dart';
 import '../../../../theme.dart';
+import '../../../api_settings/domain/usecases/get_connection_settings.dart';
+import '../../data/coding_pio_resolver.dart';
 import '../../data/coding_platformio_devices.dart';
 import '../../domain/coding_flutter_launch.dart';
 import '../../domain/coding_platformio.dart';
@@ -75,6 +78,7 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
     final GlobalKey<TerminalViewState> _terminalViewKey =
     GlobalKey<TerminalViewState>();
     Pty? _pty;
+    int _serialStartTicket = 0;
     String? _startError;
     bool _exited = false;
     _TermSession _session = _TermSession.shell;
@@ -344,6 +348,7 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
     }
 
     void _haltSerial({String? note}) {
+        _serialStartTicket++;
         final wasRunning = _serialPty != null;
         _killSerialPty();
         if (!wasRunning && !_serialStarted) return;
@@ -380,7 +385,8 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
         });
     }
 
-    void _startSerial() {
+    Future<void> _startSerial() async {
+        final ticket = ++_serialStartTicket;
         final cwd = widget.workingDirectory;
         final env = widget.platformioEnv;
         _killSerialPty();
@@ -393,10 +399,13 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
             });
             return;
         }
+        final pio = await _resolvePio();
+        if (!mounted || ticket != _serialStartTicket) return;
         final command = CodingPlatformio.monitorCommand(
             env: env,
             workingDirectory: cwd,
             port: _serialPort,
+            pioExecutable: pio,
             operatingSystem: Platform.operatingSystem,
         );
         final launch = command == null
@@ -464,14 +473,31 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
         });
     }
 
-    void _runPlatformio(CodingPlatformioAction action) {
+    Future<String?> _resolvePio() async {
+        try {
+            final settings = await getIt<GetConnectionSettings>()();
+            return await CodingPioResolver.resolve(settings.pioPath);
+        } catch (_) {
+            return await CodingPioResolver.resolve(null);
+        }
+    }
+
+    Future<void> _runPlatformio(CodingPlatformioAction action) async {
         final env = widget.platformioEnv;
         if (env == null) return;
+        final pio = await _resolvePio();
+        if (!mounted || widget.platformioEnv != env) return;
         final command = switch (action) {
-            CodingPlatformioAction.build => CodingPlatformio.buildCommand(env),
+            CodingPlatformioAction.build => CodingPlatformio.buildCommand(
+                env,
+                pioExecutable: pio,
+                operatingSystem: Platform.operatingSystem,
+            ),
             CodingPlatformioAction.upload => CodingPlatformio.uploadCommand(
                 env,
                 port: _serialPort,
+                pioExecutable: pio,
+                operatingSystem: Platform.operatingSystem,
             ),
         };
         if (command == null) return;
@@ -896,7 +922,9 @@ class _CodingTerminalPanelState extends State<CodingTerminalPanel> {
     }
 
     Future<void> _openPortMenu() async {
-        final ports = await CodingPlatformioDevices.list();
+        final pio = await _resolvePio();
+        if (!mounted) return;
+        final ports = await CodingPlatformioDevices.list(pioExecutable: pio);
         if (!mounted) return;
         final button =
         _portMenuKey.currentContext?.findRenderObject() as RenderBox?;

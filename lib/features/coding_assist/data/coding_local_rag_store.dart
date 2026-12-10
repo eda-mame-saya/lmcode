@@ -135,11 +135,18 @@ final class CodingLocalRagIndexer {
         })
         .toList();
 
-    // README を先に。
+    // 実装マップ → README → その他。
+    int rank(String path) {
+      final lower = path.toLowerCase();
+      if (lower.contains('.agent/map')) return 0;
+      if (lower == 'agents.md' || lower.endsWith('/agents.md')) return 1;
+      if (p.basename(lower).startsWith('readme')) return 2;
+      return 3;
+    }
+
     candidates.sort((a, b) {
-      final ar = p.basename(a).toLowerCase().startsWith('readme') ? 0 : 1;
-      final br = p.basename(b).toLowerCase().startsWith('readme') ? 0 : 1;
-      if (ar != br) return ar.compareTo(br);
+      final r = rank(a).compareTo(rank(b));
+      if (r != 0) return r;
       return a.compareTo(b);
     });
 

@@ -160,11 +160,12 @@ class _ChatPane extends StatelessWidget {
     return BlocBuilder<CodingAssistBloc, CodingAssistState>(
       builder: (context, state) {
         final canAct =
-            state.workspaceRoot != null &&
+            (state.isLogInvestigateMode || state.workspaceRoot != null) &&
             !state.isGenerating &&
             !state.isLlmBusy;
         final historyOpen = state.isHistoryOpen;
         final warn = state.warningLevel;
+        final logMode = state.isLogInvestigateMode;
         return Column(
           children: [
             Padding(
@@ -178,10 +179,37 @@ class _ChatPane extends StatelessWidget {
                     visualDensity: VisualDensity.compact,
                   ),
                   Text(
-                    historyOpen ? 'ヒストリー' : 'Agent',
+                    historyOpen
+                        ? 'ヒストリー'
+                        : (logMode ? 'ログ調査' : 'Agent'),
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
                   if (!historyOpen) ...[
+                    const SizedBox(width: 6),
+                    SegmentedButton<bool>(
+                      style: const ButtonStyle(
+                        visualDensity: VisualDensity.compact,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      segments: const [
+                        ButtonSegment<bool>(
+                          value: false,
+                          label: Text('コード', style: TextStyle(fontSize: 11)),
+                        ),
+                        ButtonSegment<bool>(
+                          value: true,
+                          label: Text('ログ', style: TextStyle(fontSize: 11)),
+                        ),
+                      ],
+                      selected: {logMode},
+                      onSelectionChanged: state.isGenerating
+                          ? null
+                          : (s) {
+                              context.read<CodingAssistBloc>().add(
+                                CodingAssistAgentPaneModeChanged(s.first),
+                              );
+                            },
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
@@ -219,22 +247,24 @@ class _ChatPane extends StatelessWidget {
                         icon: const Icon(Icons.copy_all, size: 20),
                         visualDensity: VisualDensity.compact,
                       ),
-                    IconButton(
-                      tooltip: 'Agent の動きを見る（いまの入力の場合）',
-                      onPressed: () => showCodingAgentFlowDialog(context),
-                      icon: const Icon(Icons.account_tree_outlined, size: 20),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    IconButton(
-                      tooltip: 'ヒストリー',
-                      onPressed: state.workspaceRoot == null
-                          ? null
-                          : () => context.read<CodingAssistBloc>().add(
-                              const CodingAssistHistoryOpenRequested(),
-                            ),
-                      icon: const Icon(Icons.history, size: 20),
-                      visualDensity: VisualDensity.compact,
-                    ),
+                    if (!logMode)
+                      IconButton(
+                        tooltip: 'Agent の動きを見る（いまの入力の場合）',
+                        onPressed: () => showCodingAgentFlowDialog(context),
+                        icon: const Icon(Icons.account_tree_outlined, size: 20),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    if (!logMode)
+                      IconButton(
+                        tooltip: 'ヒストリー',
+                        onPressed: state.workspaceRoot == null
+                            ? null
+                            : () => context.read<CodingAssistBloc>().add(
+                                const CodingAssistHistoryOpenRequested(),
+                              ),
+                        icon: const Icon(Icons.history, size: 20),
+                        visualDensity: VisualDensity.compact,
+                      ),
                     TextButton(
                       onPressed: canAct
                           ? () => context.read<CodingAssistBloc>().add(
@@ -243,14 +273,15 @@ class _ChatPane extends StatelessWidget {
                           : null,
                       child: const Text('新規'),
                     ),
-                    TextButton(
-                      onPressed: canAct && state.messages.isNotEmpty
-                          ? () => context.read<CodingAssistBloc>().add(
-                              const CodingAssistCompactContextRequested(),
-                            )
-                          : null,
-                      child: const Text('圧縮'),
-                    ),
+                    if (!logMode)
+                      TextButton(
+                        onPressed: canAct && state.messages.isNotEmpty
+                            ? () => context.read<CodingAssistBloc>().add(
+                                const CodingAssistCompactContextRequested(),
+                              )
+                            : null,
+                        child: const Text('圧縮'),
+                      ),
                     if (state.isGenerating)
                       TextButton(
                         onPressed: () => context.read<CodingAssistBloc>().add(
@@ -262,6 +293,8 @@ class _ChatPane extends StatelessWidget {
                 ],
               ),
             ),
+            if (!historyOpen && logMode)
+              _LogInvestigateToolbar(state: state, enabled: canAct),
             Expanded(
               child: historyOpen
                   ? _HistoryList(state: state)
@@ -476,7 +509,8 @@ class _ChatPane extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 6),
-                    Align(
+                    if (!logMode)
+                      Align(
                       alignment: Alignment.centerLeft,
                       child: Row(
                         children: [
@@ -1464,6 +1498,159 @@ class _AgentMarkdownBody extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// ログ調査モードの Pack／定型ツールバー（19）。
+class _LogInvestigateToolbar extends StatelessWidget {
+  const _LogInvestigateToolbar({required this.state, required this.enabled});
+
+  final CodingAssistState state;
+  final bool enabled;
+
+  Future<void> _importPack(BuildContext context) async {
+    final picked = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['json', 'log', 'txt'],
+      allowMultiple: false,
+      withData: false,
+    );
+    final path = picked?.files.singleOrNull?.path;
+    if (path == null || path.isEmpty) return;
+    if (!context.mounted) return;
+    context.read<CodingAssistBloc>().add(
+      CodingAssistLogPackImportRequested(path),
+    );
+  }
+
+  Future<void> _saveQuery(BuildContext context) async {
+    final nameCtrl = TextEditingController();
+    final queryCtrl = TextEditingController(text: state.draft.trim());
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          title: const Text('定型クエリを保存'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(labelText: '名前'),
+              ),
+              TextField(
+                controller: queryCtrl,
+                decoration: const InputDecoration(labelText: 'クエリ'),
+                maxLines: 3,
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('キャンセル'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('保存'),
+            ),
+          ],
+        );
+      },
+    );
+    if (ok != true || !context.mounted) return;
+    context.read<CodingAssistBloc>().add(
+      CodingAssistLogSavedQuerySaveRequested(
+        name: nameCtrl.text,
+        query: queryCtrl.text,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final packs = state.logPackSummaries;
+    final selected = state.selectedLogPackId;
+    return Material(
+      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: packs.isEmpty
+                      ? Text(
+                          'Pack 未作成',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        )
+                      : DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            isExpanded: true,
+                            value: packs.any((p) => p.id == selected)
+                                ? selected
+                                : packs.first.id,
+                            items: [
+                              for (final p in packs)
+                                DropdownMenuItem(
+                                  value: p.id,
+                                  child: Text(
+                                    p.name,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                            ],
+                            onChanged: !enabled
+                                ? null
+                                : (id) {
+                                    if (id == null) return;
+                                    context.read<CodingAssistBloc>().add(
+                                      CodingAssistLogPackSelected(id),
+                                    );
+                                  },
+                          ),
+                        ),
+                ),
+                TextButton(
+                  onPressed: enabled ? () => _importPack(context) : null,
+                  child: const Text('取り込み'),
+                ),
+                TextButton(
+                  onPressed: enabled ? () => _saveQuery(context) : null,
+                  child: const Text('定型保存'),
+                ),
+              ],
+            ),
+            if (state.logSavedQueries.isNotEmpty)
+              SizedBox(
+                height: 32,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  children: [
+                    for (final q in state.logSavedQueries)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ActionChip(
+                          label: Text(
+                            q.name,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          onPressed: !enabled
+                              ? null
+                              : () => context.read<CodingAssistBloc>().add(
+                                  CodingAssistLogSavedQueryRunRequested(q.id),
+                                ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

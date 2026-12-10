@@ -13,7 +13,8 @@ final class CodingFileTreeNode {
 
   final String name;
 
-  /// false のファイルは表示のみ（読み込み不可。拡張子を付けると読み込み可になる場合がある）。
+  /// false のファイルは既定では読み込み不可（索引・検索対象外）。
+  /// ツリークリック時は「テキストで開く」確認のうえエディタで開ける。
   final bool isReadable;
 
   /// ディレクトリは末尾スラッシュなしの相対パス。ファイルは相対パス。

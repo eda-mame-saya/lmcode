@@ -130,6 +130,7 @@ class ConnectionSettings {
     this.codingBackend = CodingLlmBackend.llamaCpp,
     this.provider = GenerativeAiProvider.localLlm,
     this.dartSdkPath = '',
+    this.pioPath = '',
     this.webProxy = const WebProxySettings(),
   });
 
@@ -148,6 +149,9 @@ class ConnectionSettings {
 
   /// S16 Dart 入力中補完用。空＝PATH から `dart` 探索（S11 §4.6）。
   final String dartSdkPath;
+
+  /// PlatformIO の `pio`。空＝標準インストール場所、無ければ PATH（S11 §4.8）。
+  final String pioPath;
 
   /// Agent 送信用の OpenAI 互換設定（選択中バックエンド）。
   LocalLlmConnectionSettings agentChatSettings({String? strataModelId}) {
@@ -172,6 +176,7 @@ class ConnectionSettings {
     CodingLlmBackend? codingBackend,
     GenerativeAiProvider? provider,
     String? dartSdkPath,
+    String? pioPath,
     WebProxySettings? webProxy,
   }) {
     return ConnectionSettings(
@@ -180,6 +185,7 @@ class ConnectionSettings {
       codingBackend: codingBackend ?? this.codingBackend,
       provider: provider ?? this.provider,
       dartSdkPath: dartSdkPath ?? this.dartSdkPath,
+      pioPath: pioPath ?? this.pioPath,
       webProxy: webProxy ?? this.webProxy,
     );
   }
