@@ -14,7 +14,12 @@ enum CodingPromptAction {
   taskDecompose,
   wireframeUi,
   taskEvaluate,
-  runFlutterVerify;
+  runFlutterVerify,
+  novelTypo,
+  novelReader,
+  novelSynopsis,
+  novelKeywords,
+  novelGhostwrite;
 
   /// お気に入り登録の上限（入力欄下は1行に収める）。
   static const maxFavorites = 4;
@@ -39,6 +44,11 @@ enum CodingPromptAction {
     wireframeUi => '下絵',
     taskEvaluate => '評価',
     runFlutterVerify => 'テスト',
+    novelTypo => '誤字',
+    novelReader => '違和',
+    novelSynopsis => 'あらすじ',
+    novelKeywords => '抽出',
+    novelGhostwrite => '代筆',
   };
 
   /// ＋メニュー内の表示名。
@@ -58,6 +68,43 @@ enum CodingPromptAction {
     wireframeUi => '罫線でUIを考える',
     taskEvaluate => 'タスク評価',
     runFlutterVerify => 'テストを実行',
+    novelTypo => '誤字脱字調査',
+    novelReader => '読者の違和感調査',
+    novelSynopsis => 'ここまでのあらすじ調査',
+    novelKeywords => 'keywords抽出調査',
+    novelGhostwrite => '代筆モード',
+  };
+
+  /// 小説モードの＋。調査または代筆。同時には一つだけ。
+  bool get isNovelAssist => switch (this) {
+    novelTypo ||
+    novelReader ||
+    novelSynopsis ||
+    novelKeywords ||
+    novelGhostwrite => true,
+    _ => false,
+  };
+
+  /// 原稿または keywords.md を Patch で書く＋。
+  bool get novelWritesFile => switch (this) {
+    novelKeywords || novelGhostwrite => true,
+    _ => false,
+  };
+
+  /// 小説の＋と同時に残せない＋。簡潔と選択範囲付与は残せる。
+  bool get conflictsWithNovelAssist => switch (this) {
+    errorAnalyze ||
+    reproduceError ||
+    expectFileOutput ||
+    expectFixProposal ||
+    expectDocumentCreate ||
+    expectDocumentEdit ||
+    programAnalyze ||
+    taskDecompose ||
+    wireframeUi ||
+    fetchLatestDocs ||
+    runFlutterVerify => true,
+    _ => false,
   };
 
   static CodingPromptAction? tryParse(String? raw) {
@@ -88,7 +135,12 @@ enum CodingPromptAction {
     expectFixProposal ||
     expectDocumentCreate ||
     expectDocumentEdit ||
-    reproduceError => true,
+    reproduceError ||
+    novelTypo ||
+    novelReader ||
+    novelSynopsis ||
+    novelKeywords ||
+    novelGhostwrite => true,
     _ => false,
   };
 
@@ -107,7 +159,12 @@ enum CodingPromptAction {
     taskDecompose ||
     fetchLatestDocs ||
     fetchUrlInvestigate ||
-    runFlutterVerify => true,
+    runFlutterVerify ||
+    novelTypo ||
+    novelReader ||
+    novelSynopsis ||
+    novelKeywords ||
+    novelGhostwrite => true,
     _ => false,
   };
 
@@ -119,6 +176,7 @@ enum CodingPromptAction {
     final set = actions.toSet();
     // 下絵はソースを変えない。検証は走らせない。
     if (set.contains(wireframeUi)) return true;
+    if (set.any((action) => action.isNovelAssist)) return true;
     if (set.contains(reproduceError) &&
         !set.contains(expectFileOutput) &&
         !set.contains(expectFixProposal) &&
@@ -198,6 +256,24 @@ enum CodingPromptAction {
     } else if (action.conflictsWithWireframeUi) {
       if (next.remove(CodingPromptAction.wireframeUi)) {
         removed.add(CodingPromptAction.wireframeUi);
+      }
+    }
+    if (action.isNovelAssist) {
+      for (final other in values) {
+        final drop =
+            (other != action && other.isNovelAssist) ||
+            other.conflictsWithNovelAssist;
+        if (drop && next.remove(other) && !removed.contains(other)) {
+          removed.add(other);
+        }
+      }
+    } else if (action.conflictsWithNovelAssist) {
+      for (final other in values) {
+        if (other.isNovelAssist &&
+            next.remove(other) &&
+            !removed.contains(other)) {
+          removed.add(other);
+        }
       }
     }
     next.add(action);

@@ -179,9 +179,7 @@ class _ChatPane extends StatelessWidget {
                     visualDensity: VisualDensity.compact,
                   ),
                   Text(
-                    historyOpen
-                        ? 'ヒストリー'
-                        : (logMode ? 'ログ調査' : 'Agent'),
+                    historyOpen ? 'ヒストリー' : (logMode ? 'ログ調査' : 'Agent'),
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
                   if (!historyOpen) ...[
@@ -474,7 +472,10 @@ class _ChatPane extends StatelessWidget {
                           children: [
                             for (final path in state.pendingImagePaths)
                               InputChip(
-                                avatar: const Icon(Icons.image_outlined, size: 16),
+                                avatar: const Icon(
+                                  Icons.image_outlined,
+                                  size: 16,
+                                ),
                                 label: Text(
                                   p.basename(path),
                                   style: const TextStyle(fontSize: 12),
@@ -483,9 +484,9 @@ class _ChatPane extends StatelessWidget {
                                 materialTapTargetSize:
                                     MaterialTapTargetSize.shrinkWrap,
                                 onDeleted: canAct
-                                    ? () => context.read<CodingAssistBloc>().add(
-                                        CodingAssistImageRemoved(path),
-                                      )
+                                    ? () => context
+                                          .read<CodingAssistBloc>()
+                                          .add(CodingAssistImageRemoved(path))
                                     : null,
                               ),
                           ],
@@ -511,63 +512,76 @@ class _ChatPane extends StatelessWidget {
                     const SizedBox(height: 6),
                     if (!logMode)
                       Align(
-                      alignment: Alignment.centerLeft,
-                      child: Row(
-                        children: [
-                          IconButton(
-                            tooltip: state.canAttachImages
-                                ? '画像を添付（$codingMaxAttachedImages枚まで）'
-                                : '画像入力がオフです。モデル追加画面でオンにします',
-                            onPressed: canAct && state.canAttachImages
-                                ? () => _attachImages(context)
-                                : null,
-                            icon: const Icon(Icons.image_outlined, size: 18),
-                            visualDensity: VisualDensity.compact,
-                          ),
-                          Expanded(
-                            child: _AgentPromptActionsRow(
-                        enabled: canAct,
-                        selectionEnabled: hasEditorSelection,
-                        taskEvaluateEnabled:
-                            codingTaskEvaluationSource(state.messages) != null,
-                        webLibraryDocsEnabled: state.webLibraryDocsEnabled,
-                        webUrlFetchEnabled: state.webUrlFetchEnabled,
-                        favorites: state.promptFavorites,
-                        applied: state.appliedPromptActions,
-                        onSelected: (action) {
-                          switch (action) {
-                            case CodingPromptAction.attachSelection:
-                              onAttachSelection();
-                            case CodingPromptAction.taskEvaluate:
-                              context.read<CodingAssistBloc>().add(
-                                const CodingAssistTaskEvaluateRequested(),
-                              );
-                            case CodingPromptAction.errorAnalyze:
-                            case CodingPromptAction.reproduceError:
-                            case CodingPromptAction.concise:
-                            case CodingPromptAction.expectFileOutput:
-                            case CodingPromptAction.expectFixProposal:
-                            case CodingPromptAction.expectDocumentCreate:
-                            case CodingPromptAction.expectDocumentEdit:
-                            case CodingPromptAction.programAnalyze:
-                            case CodingPromptAction.fetchLatestDocs:
-                            case CodingPromptAction.fetchUrlInvestigate:
-                            case CodingPromptAction.taskDecompose:
-                            case CodingPromptAction.wireframeUi:
-                            case CodingPromptAction.runFlutterVerify:
-                              _togglePromptAction(context, action);
-                          }
-                        },
-                        onToggleFavorite: (action) {
-                          context.read<CodingAssistBloc>().add(
-                            CodingAssistPromptFavoriteToggled(action),
-                          );
-                        },
-                      ),
+                        alignment: Alignment.centerLeft,
+                        child: Row(
+                          children: [
+                            IconButton(
+                              tooltip: state.canAttachImages
+                                  ? '画像を添付（$codingMaxAttachedImages枚まで）'
+                                  : '画像入力がオフです。モデル追加画面でオンにします',
+                              onPressed: canAct && state.canAttachImages
+                                  ? () => _attachImages(context)
+                                  : null,
+                              icon: const Icon(Icons.image_outlined, size: 18),
+                              visualDensity: VisualDensity.compact,
                             ),
-                        ],
+                            Expanded(
+                              child: _AgentPromptActionsRow(
+                                enabled: canAct,
+                                selectionEnabled: hasEditorSelection,
+                                taskEvaluateEnabled:
+                                    codingTaskEvaluationSource(
+                                      state.messages,
+                                    ) !=
+                                    null,
+                                webLibraryDocsEnabled:
+                                    state.webLibraryDocsEnabled,
+                                webUrlFetchEnabled: state.webUrlFetchEnabled,
+                                novelMode:
+                                    state.index?.kind ==
+                                    CodingWorkspaceKind.novel,
+                                favorites: state.promptFavorites,
+                                applied: state.appliedPromptActions,
+                                onSelected: (action) {
+                                  switch (action) {
+                                    case CodingPromptAction.attachSelection:
+                                      onAttachSelection();
+                                    case CodingPromptAction.taskEvaluate:
+                                      context.read<CodingAssistBloc>().add(
+                                        const CodingAssistTaskEvaluateRequested(),
+                                      );
+                                    case CodingPromptAction.errorAnalyze:
+                                    case CodingPromptAction.reproduceError:
+                                    case CodingPromptAction.concise:
+                                    case CodingPromptAction.expectFileOutput:
+                                    case CodingPromptAction.expectFixProposal:
+                                    case CodingPromptAction
+                                        .expectDocumentCreate:
+                                    case CodingPromptAction.expectDocumentEdit:
+                                    case CodingPromptAction.programAnalyze:
+                                    case CodingPromptAction.fetchLatestDocs:
+                                    case CodingPromptAction.fetchUrlInvestigate:
+                                    case CodingPromptAction.taskDecompose:
+                                    case CodingPromptAction.wireframeUi:
+                                    case CodingPromptAction.runFlutterVerify:
+                                    case CodingPromptAction.novelTypo:
+                                    case CodingPromptAction.novelReader:
+                                    case CodingPromptAction.novelSynopsis:
+                                    case CodingPromptAction.novelKeywords:
+                                    case CodingPromptAction.novelGhostwrite:
+                                      _togglePromptAction(context, action);
+                                  }
+                                },
+                                onToggleFavorite: (action) {
+                                  context.read<CodingAssistBloc>().add(
+                                    CodingAssistPromptFavoriteToggled(action),
+                                  );
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
                     if (state.appliedPromptActions.isNotEmpty) ...[
                       const SizedBox(height: 6),
                       Align(

@@ -18,15 +18,16 @@ final class _AgentPromptMenuToggleFavorite extends _AgentPromptMenuPick {
 /// 入力欄下の「＋」とお気に入りショートカット（最大2・1行）。
 class _AgentPromptActionsRow extends StatelessWidget {
   const _AgentPromptActionsRow({
-      required this.enabled,
-      required this.selectionEnabled,
-      required this.taskEvaluateEnabled,
-      required this.webLibraryDocsEnabled,
-      required this.webUrlFetchEnabled,
-      required this.favorites,
-      required this.applied,
-      required this.onSelected,
-      required this.onToggleFavorite,
+    required this.enabled,
+    required this.selectionEnabled,
+    required this.taskEvaluateEnabled,
+    required this.webLibraryDocsEnabled,
+    required this.webUrlFetchEnabled,
+    required this.novelMode,
+    required this.favorites,
+    required this.applied,
+    required this.onSelected,
+    required this.onToggleFavorite,
   });
 
   final bool enabled;
@@ -34,6 +35,7 @@ class _AgentPromptActionsRow extends StatelessWidget {
   final bool taskEvaluateEnabled;
   final bool webLibraryDocsEnabled;
   final bool webUrlFetchEnabled;
+  final bool novelMode;
   final List<CodingPromptAction> favorites;
   final List<CodingPromptAction> applied;
   final ValueChanged<CodingPromptAction> onSelected;
@@ -47,11 +49,11 @@ class _AgentPromptActionsRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final bg = enabled
-    ? scheme.secondaryContainer
-    : scheme.onSurface.withValues(alpha: 0.08);
+        ? scheme.secondaryContainer
+        : scheme.onSurface.withValues(alpha: 0.08);
     final fg = enabled
-    ? scheme.onSecondaryContainer
-    : scheme.onSurface.withValues(alpha: 0.38);
+        ? scheme.onSecondaryContainer
+        : scheme.onSurface.withValues(alpha: 0.38);
     final favoriteSet = favorites.toSet();
     final appliedSet = applied.toSet();
 
@@ -68,12 +70,64 @@ class _AgentPromptActionsRow extends StatelessWidget {
           onSelected: (pick) {
             switch (pick) {
               case _AgentPromptMenuRun(:final action):
-              onSelected(action);
+                onSelected(action);
               case _AgentPromptMenuToggleFavorite(:final action):
-              onToggleFavorite(action);
+                onToggleFavorite(action);
             }
           },
           itemBuilder: (context) => [
+            if (novelMode) ...[
+              _menuItem(
+                context,
+                action: CodingPromptAction.novelTypo,
+                hint: codingAssistNovelTypoHint,
+                isFavorite: favoriteSet.contains(CodingPromptAction.novelTypo),
+                isApplied: appliedSet.contains(CodingPromptAction.novelTypo),
+              ),
+              _menuItem(
+                context,
+                action: CodingPromptAction.novelReader,
+                hint: codingAssistNovelReaderHint,
+                isFavorite: favoriteSet.contains(
+                  CodingPromptAction.novelReader,
+                ),
+                isApplied: appliedSet.contains(CodingPromptAction.novelReader),
+              ),
+              _menuItem(
+                context,
+                action: CodingPromptAction.novelSynopsis,
+                hint: codingAssistNovelSynopsisHint,
+                isFavorite: favoriteSet.contains(
+                  CodingPromptAction.novelSynopsis,
+                ),
+                isApplied: appliedSet.contains(
+                  CodingPromptAction.novelSynopsis,
+                ),
+              ),
+              _menuItem(
+                context,
+                action: CodingPromptAction.novelKeywords,
+                hint: codingAssistNovelKeywordsHint,
+                isFavorite: favoriteSet.contains(
+                  CodingPromptAction.novelKeywords,
+                ),
+                isApplied: appliedSet.contains(
+                  CodingPromptAction.novelKeywords,
+                ),
+              ),
+              _menuItem(
+                context,
+                action: CodingPromptAction.novelGhostwrite,
+                hint: codingAssistNovelGhostwriteHint,
+                isFavorite: favoriteSet.contains(
+                  CodingPromptAction.novelGhostwrite,
+                ),
+                isApplied: appliedSet.contains(
+                  CodingPromptAction.novelGhostwrite,
+                ),
+              ),
+              const PopupMenuDivider(),
+            ],
             _menuItem(
               context,
               action: CodingPromptAction.attachSelection,
@@ -169,7 +223,9 @@ class _AgentPromptActionsRow extends StatelessWidget {
               isFavorite: favoriteSet.contains(
                 CodingPromptAction.fetchLatestDocs,
               ),
-              isApplied: appliedSet.contains(CodingPromptAction.fetchLatestDocs),
+              isApplied: appliedSet.contains(
+                CodingPromptAction.fetchLatestDocs,
+              ),
             ),
             _menuItem(
               context,
@@ -236,15 +292,15 @@ class _AgentPromptActionsRow extends StatelessWidget {
             label: action.shortLabel,
             tooltip: action.menuLabel,
             enabled:
-            enabled &&
-            (action != CodingPromptAction.attachSelection ||
-              selectionEnabled) &&
-            (action != CodingPromptAction.taskEvaluate ||
-              taskEvaluateEnabled) &&
-            (action != CodingPromptAction.fetchLatestDocs ||
-              webLibraryDocsEnabled) &&
-            (action != CodingPromptAction.fetchUrlInvestigate ||
-              webUrlFetchEnabled),
+                enabled &&
+                (action != CodingPromptAction.attachSelection ||
+                    selectionEnabled) &&
+                (action != CodingPromptAction.taskEvaluate ||
+                    taskEvaluateEnabled) &&
+                (action != CodingPromptAction.fetchLatestDocs ||
+                    webLibraryDocsEnabled) &&
+                (action != CodingPromptAction.fetchUrlInvestigate ||
+                    webUrlFetchEnabled),
             applied: appliedSet.contains(action),
             onPressed: () => onSelected(action),
           ),
@@ -255,19 +311,19 @@ class _AgentPromptActionsRow extends StatelessWidget {
 
   PopupMenuItem<_AgentPromptMenuPick> _menuItem(
     BuildContext context, {
-      required CodingPromptAction action,
-      required String hint,
-      required bool isFavorite,
-      bool isApplied = false,
-      bool enabled = true,
+    required CodingPromptAction action,
+    required String hint,
+    required bool isFavorite,
+    bool isApplied = false,
+    bool enabled = true,
   }) {
     final theme = Theme.of(context);
     final labelColor = enabled
-    ? null
-    : theme.colorScheme.onSurface.withValues(alpha: 0.38);
+        ? null
+        : theme.colorScheme.onSurface.withValues(alpha: 0.38);
     final starColor = isFavorite
-    ? theme.colorScheme.tertiary
-    : theme.colorScheme.onSurface.withValues(alpha: 0.45);
+        ? theme.colorScheme.tertiary
+        : theme.colorScheme.onSurface.withValues(alpha: 0.45);
     // アクション無効時も ★ でお気に入り登録できるよう item 自体は有効のまま。
     return PopupMenuItem<_AgentPromptMenuPick>(
       value: enabled ? _AgentPromptMenuRun(action) : null,
@@ -340,11 +396,11 @@ class _AgentPromptActionsRow extends StatelessWidget {
 /// ＋隣の短いお気に入りボタン（高さは＋と同程度）。
 class _AgentPromptFavoriteChip extends StatelessWidget {
   const _AgentPromptFavoriteChip({
-      required this.label,
-      required this.tooltip,
-      required this.enabled,
-      required this.applied,
-      required this.onPressed,
+    required this.label,
+    required this.tooltip,
+    required this.enabled,
+    required this.applied,
+    required this.onPressed,
   });
 
   final String label;
@@ -360,15 +416,15 @@ class _AgentPromptFavoriteChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final bg = !enabled
-    ? scheme.onSurface.withValues(alpha: 0.08)
-    : applied
-    ? scheme.primaryContainer
-    : scheme.secondaryContainer;
+        ? scheme.onSurface.withValues(alpha: 0.08)
+        : applied
+        ? scheme.primaryContainer
+        : scheme.secondaryContainer;
     final fg = !enabled
-    ? scheme.onSurface.withValues(alpha: 0.38)
-    : applied
-    ? scheme.onPrimaryContainer
-    : scheme.onSecondaryContainer;
+        ? scheme.onSurface.withValues(alpha: 0.38)
+        : applied
+        ? scheme.onPrimaryContainer
+        : scheme.onSecondaryContainer;
 
     return Tooltip(
       message: tooltip,

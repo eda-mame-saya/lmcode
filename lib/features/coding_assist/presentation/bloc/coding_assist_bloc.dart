@@ -67,10 +67,12 @@ import '../../domain/coding_symbol_index.dart';
 import '../../domain/coding_task_evaluation.dart';
 import '../../domain/coding_file_tree.dart';
 import '../../domain/coding_text_file.dart';
+import '../../domain/coding_unsaved_backup.dart';
 import '../../domain/coding_untitled_file.dart';
 import '../../domain/coding_folder_expansion.dart';
 import '../../domain/coding_user_history_view.dart';
 import '../../domain/coding_agent_map.dart';
+import '../../domain/coding_novel_agent_rules.dart';
 import '../../domain/coding_novel_keywords.dart';
 import '../../domain/coding_workspace_kind.dart';
 import '../../domain/coding_workspace_scan.dart';
@@ -121,6 +123,8 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     on<CodingAssistSelectTabRequested>(_onSelectTab);
     on<CodingAssistTabContentChanged>(_onTabContentChanged);
     on<CodingAssistSaveTabRequested>(_onSaveTab);
+    on<CodingAssistUnsavedBackupTick>(_onUnsavedBackupTick);
+    on<CodingAssistDiscardUnsavedBackupsRequested>(_onDiscardUnsavedBackups);
     on<CodingAssistDraftChanged>(_onDraftChanged);
     on<CodingAssistSendRequested>(_onSend);
     on<CodingAssistScreenDesignAnswered>(_onScreenDesignAnswered);
@@ -254,13 +258,31 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
   bool _autoSleepInProgress = false;
   DateTime? _autoSleepStartedAt;
   Timer? _autoSleepTimer;
+  Timer? _unsavedBackupTimer;
+
+  /// 戻るときの破棄のあと、close で退避を書き直さない。
+  bool _suppressUnsavedBackup = false;
 
   /// 生成ハンドラの完了を待たずにアイコンと停止ボタンへ反映する。
   final ValueNotifier<bool> autoSleepArmedNow = ValueNotifier(false);
 
+  /// 開いている未保存タブの退避を消してから画面を閉じる。
+  Future<void> discardUnsavedBackups() {
+    if (isClosed) return Future.value();
+    final done = Completer<void>();
+    add(CodingAssistDiscardUnsavedBackupsRequested(done));
+    return done.future;
+  }
+
   @override
-  Future<void> close() {
+  Future<void> close() async {
     _autoSleepTimer?.cancel();
+    _stopUnsavedBackupTimer();
+    if (!_suppressUnsavedBackup) {
+      try {
+        await _writeUnsavedBackups();
+      } catch (_) {}
+    }
     autoSleepArmedNow.dispose();
     _logStore.closeAll();
     return super.close();
@@ -649,6 +671,14 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
           ..writeln('実装マップ:')
           ..writeln(mapSnippet.trim());
       }
+      if (kind == CodingWorkspaceKind.novel) {
+        final rulesSnippet = CodingNovelAgentRules.readIndexSnippetSync(root);
+        if (rulesSnippet.trim().isNotEmpty) {
+          buf
+            ..writeln('小説の Agent ルール（.agent/rules/）:')
+            ..writeln(rulesSnippet.trim());
+        }
+      }
       if (_symbolMap.isNotEmpty) {
         buf
           ..writeln('シンボル地図（開いているファイルと取り込み中のシグネチャ。本文なし）:')
@@ -1000,7 +1030,8 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       codingBackend = settings.codingBackend;
 
       final wantSidecar = _sidecarSession.wantRunning;
-      final needSidecar = wantSidecar &&
+      final needSidecar =
+          wantSidecar &&
           (codingBackend == CodingLlmBackend.strata || llm.enabled);
       // モデル待ちで画面全体を塞がない。ステータスだけ起動中にし、設定へは行ける。
       emit(
@@ -1039,10 +1070,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
             debugPrint('[CodingLlm] $message');
           },
         );
-        _sidecarSession.markFromApply(
-          result: sidecar,
-          backend: codingBackend,
-        );
+        _sidecarSession.markFromApply(result: sidecar, backend: codingBackend);
         mtpDraft = sidecar.llamaDraft;
         loadedMmproj = sidecar.llamaMmproj;
         strataCtx = sidecar.strataContextSize;
@@ -1069,7 +1097,8 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     if (epoch != _sidecarEpoch) return;
 
     final sidecarReady = _sidecarSession.isReady;
-    final agentReady = sidecarReady &&
+    final agentReady =
+        sidecarReady &&
         switch (codingBackend) {
           CodingLlmBackend.llamaCpp => llm.isCodingUsable,
           CodingLlmBackend.strata => strata.hasEndpoint,
@@ -1188,8 +1217,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
           : [
               if (sidecar.llamaDraft != null)
                 'MTP 下書き係を併用します（${sidecar.llamaDraft}）',
-              if (sidecar.llamaMmproj != null)
-                '画像入力: ${sidecar.llamaMmproj}',
+              if (sidecar.llamaMmproj != null) '画像入力: ${sidecar.llamaMmproj}',
             ].join(' / ');
       emit(
         state.copyWith(
@@ -1667,8 +1695,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
               harness: harness,
               contextSize: llm.codingContextSize,
             ),
-            agentStatusMessage:
-                'パターン: $label（設定保存・停止中のためサーバ未反映）',
+            agentStatusMessage: 'パターン: $label（設定保存・停止中のためサーバ未反映）',
           ),
         );
         return;
@@ -1882,6 +1909,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       if (roots.length >= CodingWorkspaceSession.maxFolders) break;
     }
     if (roots.isEmpty) return;
+    await _writeUnsavedBackups();
     _resetFlutterVerifyCycle();
     emit(state.copyWith(workspaceStatusMessage: '索引を作成中…', clearError: true));
     try {
@@ -1895,6 +1923,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         var index = await _scanWorkspace(root, forceKind: kind);
         if (i == 0 && index.kind == CodingWorkspaceKind.novel) {
           await CodingNovelKeywords.ensureFile(root);
+          await CodingNovelAgentRules.ensure(root);
           index = await _scanWorkspace(
             root,
             forceKind: CodingWorkspaceKind.novel,
@@ -1934,6 +1963,26 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         0,
         (sum, folder) => sum + folder.index.relativeFiles.length,
       );
+      final restored = await _restoredUnsavedTabs(folders);
+      if (restored.isNotEmpty && index.kind == CodingWorkspaceKind.novel) {
+        final label = folders.length > 1 ? anchor.label : null;
+        for (final tab in restored) {
+          if (CodingNovelKeywords.isKeywordsPath(
+            tab.relativePath,
+            workspaceLabel: label,
+          )) {
+            novelKeywords = tab.content;
+          }
+        }
+      }
+      final opened = folders.length == 1
+          ? '${index.rootLabel}・'
+                '${CodingWorkspaceKindDetect.displayLabel(index.kind)}'
+                '（${index.relativeFiles.length} files）'
+          : '${anchor.label}・'
+                '${CodingWorkspaceKindDetect.displayLabel(index.kind)}'
+                ' ほか ${folders.length - 1} フォルダ'
+                '（$fileCount files）';
       emit(
         state.copyWith(
           workspaceRoot: anchor.rootPath,
@@ -1941,8 +1990,10 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
           gitBranch: anchor.gitBranch,
           clearGitBranch: anchor.gitBranch == null,
           index: index,
-          openTabs: const [],
-          clearActiveTab: true,
+          openTabs: restored,
+          activeTabPath: restored.isEmpty ? null : restored.first.relativePath,
+          clearActiveTab: restored.isEmpty,
+          bumpEditorBufferEpoch: restored.isNotEmpty,
           novelKeywordsContent: novelKeywords,
           clearNovelKeywordsContent: novelKeywords == null,
           thread: thread,
@@ -1968,16 +2019,12 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
             clearAttachedOpenFiles: true,
             clearAttachedFolderStructures: true,
           ),
-          workspaceStatusMessage: folders.length == 1
-              ? '${index.rootLabel}・'
-                    '${CodingWorkspaceKindDetect.displayLabel(index.kind)}'
-                    '（${index.relativeFiles.length} files）'
-              : '${anchor.label}・'
-                    '${CodingWorkspaceKindDetect.displayLabel(index.kind)}'
-                    ' ほか ${folders.length - 1} フォルダ'
-                    '（$fileCount files）',
+          workspaceStatusMessage: restored.isEmpty
+              ? opened
+              : '$opened／未保存のバックアップを ${restored.length} 件復元',
         ),
       );
+      if (restored.isNotEmpty) _scheduleUnsavedBackup();
       await _repository.saveThread(thread);
       final patternSystem = CodingPatternProfiles.systemFor(index.kind);
       if (patternSystem != state.appliedPatternSystem) {
@@ -2146,6 +2193,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
           CodingWorkspaceSession.compareKey(target),
     );
     if (index < 0) return;
+    await _writeUnsavedBackups();
     final removed = folders[index];
     final rest = [...folders]..removeAt(index);
     if (rest.isEmpty) {
@@ -2240,6 +2288,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       if (anchor.kind == CodingWorkspaceKind.novel) {
         try {
           novelKeywords = await CodingNovelKeywords.ensureFile(anchor.rootPath);
+          await CodingNovelAgentRules.ensure(anchor.rootPath);
         } catch (_) {
           novelKeywords = null;
           clearNovelKeywords = true;
@@ -2430,6 +2479,126 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     return File(abs);
   }
 
+  void _scheduleUnsavedBackup() {
+    if (_suppressUnsavedBackup || _unsavedBackupTimer != null) return;
+    _unsavedBackupTimer = Timer.periodic(CodingUnsavedBackup.interval, (_) {
+      if (isClosed) return;
+      add(const CodingAssistUnsavedBackupTick());
+    });
+  }
+
+  void _stopUnsavedBackupTimer() {
+    _unsavedBackupTimer?.cancel();
+    _unsavedBackupTimer = null;
+  }
+
+  void _syncUnsavedBackupTimer() {
+    if (_suppressUnsavedBackup) {
+      _stopUnsavedBackupTimer();
+      return;
+    }
+    if (state.openTabs.any((tab) => tab.dirty)) {
+      _scheduleUnsavedBackup();
+    } else {
+      _stopUnsavedBackupTimer();
+    }
+  }
+
+  Future<void> _writeUnsavedBackups() async {
+    if (_suppressUnsavedBackup) return;
+    final dirty = [
+      for (final tab in state.openTabs)
+        if (tab.dirty) tab,
+    ];
+    for (final tab in dirty) {
+      if (_suppressUnsavedBackup) return;
+      await _writeUnsavedBackup(tab.relativePath, tab.content);
+    }
+  }
+
+  Future<void> _writeUnsavedBackup(String workspacePath, String content) async {
+    final loc = _locationOf(workspacePath);
+    if (loc == null) return;
+    try {
+      await CodingUnsavedBackup.write(
+        workspaceRoot: loc.rootPath,
+        innerRelative: loc.innerRelative,
+        content: content,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _deleteUnsavedBackup(String workspacePath) async {
+    final loc = _locationOf(workspacePath);
+    if (loc == null) return;
+    try {
+      await CodingUnsavedBackup.delete(
+        workspaceRoot: loc.rootPath,
+        innerRelative: loc.innerRelative,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _onUnsavedBackupTick(
+    CodingAssistUnsavedBackupTick event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    if (!state.openTabs.any((tab) => tab.dirty)) {
+      _stopUnsavedBackupTimer();
+      return;
+    }
+    await _writeUnsavedBackups();
+  }
+
+  Future<void> _onDiscardUnsavedBackups(
+    CodingAssistDiscardUnsavedBackupsRequested event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    try {
+      _suppressUnsavedBackup = true;
+      _stopUnsavedBackupTimer();
+      for (final tab in state.openTabs) {
+        await _deleteUnsavedBackup(tab.relativePath);
+      }
+    } finally {
+      if (!event.done.isCompleted) event.done.complete();
+    }
+  }
+
+  /// ディスクと違う退避を未保存タブにする。同じ内容の退避は消す。
+  Future<List<CodingOpenTab>> _restoredUnsavedTabs(
+    List<CodingWorkspaceFolder> folders,
+  ) async {
+    final tabs = <CodingOpenTab>[];
+    for (final folder in folders) {
+      final hits = await CodingUnsavedBackup.list(folder.rootPath);
+      for (final hit in hits) {
+        if (tabs.length >= 20) return tabs;
+        final original = File(p.join(folder.rootPath, hit.innerRelative));
+        if (!await original.exists()) continue;
+        final disk = await CodingTextFile.read(original);
+        if (disk == hit.content) {
+          await CodingUnsavedBackup.delete(
+            workspaceRoot: folder.rootPath,
+            innerRelative: hit.innerRelative,
+          );
+          continue;
+        }
+        final wsPath = folders.length > 1
+            ? CodingWorkspaceSession.qualify(folders, folder, hit.innerRelative)
+            : hit.innerRelative;
+        tabs.add(
+          CodingOpenTab(
+            relativePath: wsPath,
+            content: hit.content,
+            dirty: true,
+          ),
+        );
+      }
+    }
+    return tabs;
+  }
+
   /// 複数フォルダで接頭辞が無いパスは、アンカーの中として解決する。
   ({CodingWorkspaceLocation location, String workspacePath})?
   _resolveWorkspaceFile(String workspacePath) {
@@ -2528,12 +2697,29 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         emit(state.copyWith(errorMessage: 'ファイルを開けません: $rel'));
         return;
       }
-      final content = await CodingTextFile.read(file);
+      final disk = await CodingTextFile.read(file);
+      final backup = await CodingUnsavedBackup.read(
+        workspaceRoot: resolved.location.rootPath,
+        innerRelative: resolved.location.innerRelative,
+      );
+      var content = disk;
+      var dirty = false;
+      String? restoredMessage;
+      if (backup != null && backup != disk) {
+        content = backup;
+        dirty = true;
+        restoredMessage = '未保存のバックアップを復元しました: $rel';
+      } else if (backup != null) {
+        await CodingUnsavedBackup.delete(
+          workspaceRoot: resolved.location.rootPath,
+          innerRelative: resolved.location.innerRelative,
+        );
+      }
       emit(
         state.copyWith(
           openTabs: [
             ...state.openTabs,
-            CodingOpenTab(relativePath: rel, content: content),
+            CodingOpenTab(relativePath: rel, content: content, dirty: dirty),
           ],
           activeTabPath: rel,
           revealLine: reveal,
@@ -2541,8 +2727,10 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
           revealLength: revealLength,
           clearRevealLine: reveal == null,
           bumpEditorBufferEpoch: true,
+          workspaceStatusMessage: restoredMessage,
         ),
       );
+      if (dirty) _scheduleUnsavedBackup();
     } catch (e) {
       emit(state.copyWith(errorMessage: 'ファイルを開けません: $e'));
     }
@@ -2573,10 +2761,16 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     emit(state.copyWith(clearTreeRevealPath: true));
   }
 
-  void _onCloseTab(
+  Future<void> _onCloseTab(
     CodingAssistCloseTabRequested event,
     Emitter<CodingAssistState> emit,
-  ) {
+  ) async {
+    final closing = state.openTabs
+        .where((t) => t.relativePath == event.relativePath)
+        .firstOrNull;
+    if (closing != null && closing.dirty) {
+      await _writeUnsavedBackup(closing.relativePath, closing.content);
+    }
     final next = state.openTabs
         .where((t) => t.relativePath != event.relativePath)
         .toList();
@@ -2591,6 +2785,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         clearActiveTab: active == null,
       ),
     );
+    _syncUnsavedBackupTimer();
   }
 
   void _onSelectTab(
@@ -2619,6 +2814,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
             : null,
       ),
     );
+    _syncUnsavedBackupTimer();
   }
 
   Future<void> _onSaveTab(
@@ -2638,6 +2834,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         return;
       }
       await file.writeAsString(tab.content);
+      await _deleteUnsavedBackup(tab.relativePath);
       final next = [
         for (final t in state.openTabs)
           if (t.relativePath == tab.relativePath)
@@ -2654,6 +2851,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
               : null,
         ),
       );
+      _syncUnsavedBackupTimer();
     } catch (e) {
       emit(state.copyWith(errorMessage: '保存失敗: $e'));
     }
@@ -2736,10 +2934,20 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     final wantsWireframe = state.appliedPromptActions.contains(
       CodingPromptAction.wireframeUi,
     );
+    final wantsNovel = state.appliedPromptActions.any(
+      (action) => action.isNovelAssist,
+    );
+    final hasNovelTarget =
+        state.attachedOpenFiles.isNotEmpty || state.attachedSelection != null;
+    if (wantsNovel && !hasNovelTarget) {
+      emit(state.copyWith(errorMessage: '対象ファイルを取り込んでください'));
+      return;
+    }
     if (rawDraft.isEmpty &&
         !state.hasPromptAttachments &&
         !wantsVerify &&
-        !wantsWireframe) {
+        !wantsWireframe &&
+        !wantsNovel) {
       return;
     }
     if (state.appliedPromptActions.contains(CodingPromptAction.errorAnalyze) &&
@@ -2763,6 +2971,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         fixedPrompts,
         omitReadFile: state.localLlm.codingAutoOmitsReadFile,
         kind: state.index?.kind ?? CodingWorkspaceKind.generic,
+        workspaceRoot: state.workspaceRoot,
       ),
     );
     if (text.trim().isEmpty && state.pendingImagePaths.isNotEmpty) {
@@ -3462,6 +3671,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
           p.joinAll([root, ...rel.split('/')]),
         ).readAsString();
         final path = ws(rel);
+        await _deleteUnsavedBackup(path);
         final open = tabs.any(
           (t) => t.relativePath.replaceAll('\\', '/') == path,
         );
@@ -3484,6 +3694,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
           bumpEditorBufferEpoch: true,
         ),
       );
+      _syncUnsavedBackupTimer();
     } catch (_) {
       // 保存は済んでいる。表示の更新だけ失敗した。
     }
@@ -6150,6 +6361,7 @@ $avoid$guidance
             omitReadFile: forbidReadFile,
             bodiesSupplied: forbidReadFile && deliverableReads.isNotEmpty,
             kind: state.index?.kind ?? CodingWorkspaceKind.generic,
+            workspaceRoot: state.workspaceRoot,
           );
     final deliverableMessages = deliverableInstruction == null
         ? null
@@ -8109,6 +8321,7 @@ $avoid$guidance
       await file.parent.create(recursive: true);
       await file.writeAsString(content);
       _rememberWrittenPath(wsPath);
+      await _deleteUnsavedBackup(wsPath);
       var membershipNote = '';
       final anchorRoot = state.workspaceFolders.isEmpty
           ? state.workspaceRoot
@@ -8416,6 +8629,7 @@ $avoid$guidance
       await file.parent.create(recursive: true);
       await file.writeAsString(nextContent);
       _rememberWrittenPath(rel);
+      await _deleteUnsavedBackup(rel);
       var tabs = state.openTabs;
       if (open != null) {
         tabs = [
@@ -8616,6 +8830,7 @@ $avoid$guidance
         await file.parent.create(recursive: true);
         await file.writeAsString(resolved.afterContent);
         _rememberWrittenPath(rel);
+        await _deleteUnsavedBackup(rel);
       } catch (e) {
         emit(state.copyWith(errorMessage: 'Undo 失敗: $e'));
         return;
@@ -8735,6 +8950,7 @@ $avoid$guidance
       await file.parent.create(recursive: true);
       await file.writeAsString(before);
       _rememberWrittenPath(rel);
+      await _deleteUnsavedBackup(rel);
 
       var tabs = state.openTabs;
       final open = tabs
@@ -9847,9 +10063,7 @@ $avoid$guidance
 
     emit(
       state.copyWith(
-        workspaceStatusMessage: withLlm
-            ? '実装マップを生成中（骨格）…'
-            : '実装マップを生成中…',
+        workspaceStatusMessage: withLlm ? '実装マップを生成中（骨格）…' : '実装マップを生成中…',
         isLlmBusy: withLlm ? true : null,
         clearError: true,
       ),
@@ -10018,6 +10232,7 @@ $avoid$guidance
         return;
       }
       final content = await CodingTextFile.read(file);
+      await _deleteUnsavedBackup(rel);
       emit(
         state.copyWith(
           openTabs: [
@@ -10032,6 +10247,7 @@ $avoid$guidance
           bumpEditorBufferEpoch: true,
         ),
       );
+      _syncUnsavedBackupTimer();
     } catch (e) {
       emit(state.copyWith(errorMessage: '再読込失敗: $e'));
     }
@@ -10240,6 +10456,13 @@ $avoid$guidance
       } else {
         await File(srcAbs).rename(destAbs);
       }
+      try {
+        await CodingUnsavedBackup.move(
+          workspaceRoot: srcLoc.rootPath,
+          fromInner: srcLoc.innerRelative,
+          toInner: destInner,
+        );
+      } catch (_) {}
 
       final nextTabs = <CodingOpenTab>[
         for (final tab in state.openTabs)
@@ -10340,6 +10563,13 @@ $avoid$guidance
       } else {
         await File(srcAbs).rename(destAbs);
       }
+      try {
+        await CodingUnsavedBackup.move(
+          workspaceRoot: srcLoc.rootPath,
+          fromInner: srcLoc.innerRelative,
+          toInner: destInner,
+        );
+      } catch (_) {}
 
       final nextTabs = <CodingOpenTab>[
         for (final tab in state.openTabs)
@@ -10421,6 +10651,12 @@ $avoid$guidance
           await file.delete();
         }
       }
+      try {
+        await CodingUnsavedBackup.delete(
+          workspaceRoot: located.rootPath,
+          innerRelative: located.innerRelative,
+        );
+      } catch (_) {}
 
       final nextTabs = state.openTabs.where((tab) {
         if (event.isDirectory) {
@@ -10458,6 +10694,7 @@ $avoid$guidance
           clearError: true,
         ),
       );
+      _syncUnsavedBackupTimer();
       await _persistMovedFolderExpansion(
         workspaceRoot: root,
         previous: previousExpansion,
@@ -10519,7 +10756,9 @@ $avoid$guidance
     return name;
   }
 
-  Future<void> _reloadLogInvestigateMeta(Emitter<CodingAssistState> emit) async {
+  Future<void> _reloadLogInvestigateMeta(
+    Emitter<CodingAssistState> emit,
+  ) async {
     try {
       await _logStore.ensureRoot();
       final index = await _logStore.loadIndex();
@@ -10613,12 +10852,7 @@ $avoid$guidance
         ),
       );
     } catch (e) {
-      emit(
-        state.copyWith(
-          errorMessage: '取り込み失敗: $e',
-          clearAgentStatus: true,
-        ),
-      );
+      emit(state.copyWith(errorMessage: '取り込み失敗: $e', clearAgentStatus: true));
     }
   }
 

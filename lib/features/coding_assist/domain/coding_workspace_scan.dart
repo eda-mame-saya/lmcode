@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'coding_unsaved_backup.dart';
 import 'coding_workspace_kind.dart';
 
 /// ワークスペース走査（S16）。Flutter / Xcode(Swift) / React / Android / Python 共通除外＋テキスト拡張。
@@ -47,12 +48,12 @@ abstract final class CodingWorkspaceScan {
     '.tox',
     '.eggs',
     'htmlcov',
+    // 未保存エディタの退避。ツリーには出さない（走査側で skipped にも載せない）。
+    CodingUnsavedBackup.directoryName,
   };
 
   /// パス単位の除外（ディレクトリ名だけでは足りない例）。
-  static const excludedRelativeDirs = <String>{
-    'Carthage/Build',
-  };
+  static const excludedRelativeDirs = <String>{'Carthage/Build'};
 
   static const excludedFileNames = <String>{
     '.flutter-plugins',
@@ -402,8 +403,10 @@ abstract final class CodingWorkspaceScan {
           return;
         }
         final name = p.basename(entity.path);
-        final childRel =
-            (rel.isEmpty ? name : p.join(rel, name)).replaceAll('\\', '/');
+        final childRel = (rel.isEmpty ? name : p.join(rel, name)).replaceAll(
+          '\\',
+          '/',
+        );
         if (!isTextFile(entity.path)) {
           // 表示のみ（読み込み不可）。LLM 向け索引・ツリー要約には載せない。
           unreadable.add(childRel);
@@ -420,11 +423,15 @@ abstract final class CodingWorkspaceScan {
           return;
         }
         final name = p.basename(entity.path);
-        final childRel =
-            (rel.isEmpty ? name : p.join(rel, name)).replaceAll('\\', '/');
+        final childRel = (rel.isEmpty ? name : p.join(rel, name)).replaceAll(
+          '\\',
+          '/',
+        );
         if (isExcludedDir(childRel)) {
-          // フォルダ自体はツリーに出すが、中身は走査しない（.git / node_modules 等）。
-          skippedDirs.add(childRel);
+          // 未保存退避はツリーに出さない。それ以外の除外フォルダは名前だけ出す。
+          if (name != CodingUnsavedBackup.directoryName) {
+            skippedDirs.add(childRel);
+          }
           continue;
         }
         dirs.add(childRel);

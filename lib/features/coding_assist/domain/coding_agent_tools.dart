@@ -103,6 +103,20 @@ String codingFixedPromptCompletion(List<CodingPromptAction> actions) {
       'Begin/End Patch は禁止です。',
     );
     example = CodingCompletionPrompt.decomposeExample;
+  } else if (set.any(
+    (action) => action.isNovelAssist && !action.novelWritesFile,
+  )) {
+    buf.write('調査結果だけを書いてください。Begin/End Patch は禁止です。原稿は変更しません。');
+  } else if (set.contains(CodingPromptAction.novelKeywords)) {
+    buf.write(
+      'keywords.md だけを Update File の Begin/End Patch で出してください。'
+      '必ず *** End Patch で閉じる。原稿は変更しません。',
+    );
+  } else if (set.contains(CodingPromptAction.novelGhostwrite)) {
+    buf.write(
+      '添付原稿の末尾に続きを足す Update File を Begin/End Patch で出してください。'
+      '必ず *** End Patch で閉じる。既存本文を消す - は出さないでください。',
+    );
   } else if (_wantsPatch(set)) {
     final update =
         set.contains(CodingPromptAction.expectFixProposal) ||
@@ -175,7 +189,8 @@ bool codingFixedPromptHasCompletionShape(List<CodingPromptAction> actions) {
       set.contains(CodingPromptAction.wireframeUi) ||
       set.contains(CodingPromptAction.taskDecompose) ||
       _wantsPatch(set) ||
-      set.contains(CodingPromptAction.programAnalyze);
+      set.contains(CodingPromptAction.programAnalyze) ||
+      set.any((action) => action.isNovelAssist);
 }
 
 bool _wantsPatch(Set<CodingPromptAction> actions) {
@@ -184,7 +199,9 @@ bool _wantsPatch(Set<CodingPromptAction> actions) {
       actions.contains(CodingPromptAction.expectDocumentCreate) ||
       actions.contains(CodingPromptAction.expectDocumentEdit) ||
       actions.contains(CodingPromptAction.errorAnalyze) ||
-      actions.contains(CodingPromptAction.reproduceError);
+      actions.contains(CodingPromptAction.reproduceError) ||
+      actions.contains(CodingPromptAction.novelKeywords) ||
+      actions.contains(CodingPromptAction.novelGhostwrite);
 }
 
 /// 固定プロンプトが求める成果物が応答に無いか。
@@ -251,6 +268,9 @@ bool codingMayRetryUnclosedPatch(List<CodingPromptAction> actions) {
   if (set.contains(CodingPromptAction.taskDecompose)) return false;
   if (set.contains(CodingPromptAction.taskEvaluate)) return false;
   if (set.contains(CodingPromptAction.programAnalyze) && !_wantsPatch(set)) {
+    return false;
+  }
+  if (set.any((action) => action.isNovelAssist && !action.novelWritesFile)) {
     return false;
   }
   return true;
@@ -353,6 +373,11 @@ void _writeRequestAndPromptLabels(
     CodingPromptAction.fetchLatestDocs,
     CodingPromptAction.fetchUrlInvestigate,
     CodingPromptAction.concise,
+    CodingPromptAction.novelTypo,
+    CodingPromptAction.novelReader,
+    CodingPromptAction.novelSynopsis,
+    CodingPromptAction.novelKeywords,
+    CodingPromptAction.novelGhostwrite,
   ];
   final labels = [
     for (final action in shown)

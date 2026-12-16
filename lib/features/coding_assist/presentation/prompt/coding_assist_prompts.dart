@@ -1,5 +1,6 @@
 import '../../domain/coding_custom_prompt_id.dart';
 import '../../domain/coding_custom_prompts.dart';
+import '../../domain/coding_novel_agent_rules.dart';
 import '../../domain/coding_patch_prompt.dart';
 import '../../domain/coding_prompt_action.dart';
 import '../../domain/coding_prompt_priority.dart';
@@ -204,11 +205,7 @@ ${CodingPatchPrompt.addFileExample(samples.addFile)}
 
 ${CodingPatchPrompt.rules(bodyName: omitReadFile || bodiesSupplied ? CodingPatchPrompt.bodyFromSupplied : CodingPatchPrompt.bodyFromReadFile)}
 
-${CodingPromptPriority.selfCheck([
-    ...CodingPatchPrompt.checkItems(),
-    '修正案が文章や通常のコードブロックだけで、Patch が無い（「修正しました」だけを含む）',
-    'diff -u や unified diff など、Begin/End Patch 以外の形式を使っている',
-  ])}
+${CodingPromptPriority.selfCheck([...CodingPatchPrompt.checkItems(), '修正案が文章や通常のコードブロックだけで、Patch が無い（「修正しました」だけを含む）', 'diff -u や unified diff など、Begin/End Patch 以外の形式を使っている'])}
 
 $unknown
 
@@ -226,10 +223,7 @@ $regression$autoReads
 }
 
 /// 「簡潔に表示」ボタン用。通常送信に簡潔指示を付与する。
-String codingAssistConcisePrompt(
-  String draft, {
-  bool applyCustom = true,
-}) {
+String codingAssistConcisePrompt(String draft, {bool applyCustom = true}) {
   const builtIn = '【指示】回答は短く簡潔に。冗長な説明は避けてください。';
   final rules = _customOr(
     CodingCustomPromptId.concise,
@@ -280,13 +274,7 @@ ${CodingPatchPrompt.rules(update: false)}
 - 既存ソースの修正は「修正ソース提案を期待」を使う
 - 文書だけの作成・修正は「ドキュメント作成を期待」「修正ドキュメント提案を期待」を使う
 
-${CodingPromptPriority.selfCheck([
-    ...CodingPatchPrompt.checkItems(update: false),
-    '構成を見ずに ${samples.addFile} の例をそのまま使っている、または適当なパスに置いている',
-    '${samples.layoutHint}を無視した配置になっている',
-    if (!samples.usesFlutterTests)
-      'Flutter 用の lib/・test/・pubspec.yaml・*_test.dart を使っている',
-  ])}
+${CodingPromptPriority.selfCheck([...CodingPatchPrompt.checkItems(update: false), '構成を見ずに ${samples.addFile} の例をそのまま使っている、または適当なパスに置いている', '${samples.layoutHint}を無視した配置になっている', if (!samples.usesFlutterTests) 'Flutter 用の lib/・test/・pubspec.yaml・*_test.dart を使っている'])}
 
 $regression
 ''';
@@ -367,14 +355,7 @@ $testTask
 - 「適切に対応」など曖昧な表現は不可
 - 依存がある場合は順序だけで示す
 
-${CodingPromptPriority.selfCheck([
-    '対象ファイルパスの無いタスクがある',
-    'ファイル名だけのパス（例: `${samples.bareName}`）や、UI メニュー選択位置を前提にした曖昧な場所指定がある',
-    '「モデルと UI を実装する」のように、粗い大項目を1タスクにまとめている',
-    '依頼に必要の無い調査・接続・表示確認のタスクを、数を増やすために足している',
-    'ソースコード、コード例、パッチ、ファイル全文、差分が入っている',
-    'ツール呼び出しやファイル読取をしている（分解の提示だけを行う）',
-  ])}
+${CodingPromptPriority.selfCheck(['対象ファイルパスの無いタスクがある', 'ファイル名だけのパス（例: `${samples.bareName}`）や、UI メニュー選択位置を前提にした曖昧な場所指定がある', '「モデルと UI を実装する」のように、粗い大項目を1タスクにまとめている', '依頼に必要の無い調査・接続・表示確認のタスクを、数を増やすために足している', 'ソースコード、コード例、パッチ、ファイル全文、差分が入っている', 'ツール呼び出しやファイル読取をしている（分解の提示だけを行う）'])}
 
 出力形式（この形だけ）:
 目的: （この依頼が達成したいこと。1〜2文。手順は書かない）
@@ -515,7 +496,8 @@ String codingAssistExpectDocumentCreatePrompt(
   String draft, {
   bool applyCustom = true,
 }) {
-  final builtIn = '''
+  final builtIn =
+      '''
 【ドキュメント作成の指示】
 この依頼では文書の新規作成だけを期待します。
 ソース、テスト、設定ファイルは出さない。この送信のあと flutter analyze と flutter test は走らない。
@@ -541,11 +523,7 @@ ${CodingPatchPrompt.rules(update: false)}
 この指示だけの条件:
 - 中身は Markdown などの文書。Dart やソースの実装にしない
 
-${CodingPromptPriority.selfCheck([
-    ...CodingPatchPrompt.checkItems(update: false),
-    'lib/ や test/ へのソース、*_test.dart、pubspec.yaml の変更、または回帰テストが入っている',
-    '既存文書の修正になっている（それは「修正ドキュメント提案を期待」）',
-  ])}
+${CodingPromptPriority.selfCheck([...CodingPatchPrompt.checkItems(update: false), 'lib/ や test/ へのソース、*_test.dart、pubspec.yaml の変更、または回帰テストが入っている', '既存文書の修正になっている（それは「修正ドキュメント提案を期待」）'])}
 ''';
   final rules = _customOr(
     CodingCustomPromptId.expectDocumentCreate,
@@ -562,7 +540,8 @@ String codingAssistExpectDocumentEditPrompt(
   String draft, {
   bool applyCustom = true,
 }) {
-  final builtIn = '''
+  final builtIn =
+      '''
 【ドキュメント修正の指示】
 既存の文書を、節または連続する範囲で直します。関数単位ではありません。
 ソース、テスト、設定ファイルは出さない。この送信のあと flutter analyze と flutter test は走らない。
@@ -594,11 +573,7 @@ ${CodingPatchPrompt.rules(add: false)}
 この指示だけの条件:
 - 文書の文言だけを変える。ソースの実装に書き換えない
 
-${CodingPromptPriority.selfCheck([
-    ...CodingPatchPrompt.checkItems(add: false),
-    'lib/、test/、*_test.dart、pubspec.yaml、回帰テストに触れている',
-    'Add File を使っている（新規文書は「ドキュメント作成を期待」）',
-  ])}
+${CodingPromptPriority.selfCheck([...CodingPatchPrompt.checkItems(add: false), 'lib/、test/、*_test.dart、pubspec.yaml、回帰テストに触れている', 'Add File を使っている（新規文書は「ドキュメント作成を期待」）'])}
 ''';
   final rules = _customOr(
     CodingCustomPromptId.expectDocumentEdit,
@@ -645,12 +620,7 @@ ${CodingPatchPrompt.updateExamples(samples.updateFile)}
 
 ${CodingPatchPrompt.rules(add: false)}
 
-${CodingPromptPriority.selfCheck([
-    ...CodingPatchPrompt.checkItems(add: false),
-    '既存ファイルの修正に Add File を使っている（Add File は新規ファイル用。形式は「新規ソース提案を期待」に従う）',
-    '「適当な場所」「末尾付近」だけの曖昧な位置指定がある',
-    if (!samples.usesFlutterTests) 'Flutter 用の lib/・test/・pubspec.yaml を使っている',
-  ])}
+${CodingPromptPriority.selfCheck([...CodingPatchPrompt.checkItems(add: false), '既存ファイルの修正に Add File を使っている（Add File は新規ファイル用。形式は「新規ソース提案を期待」に従う）', '「適当な場所」「末尾付近」だけの曖昧な位置指定がある', if (!samples.usesFlutterTests) 'Flutter 用の lib/・test/・pubspec.yaml を使っている'])}
 
 $regression
 ''';
@@ -724,11 +694,7 @@ ${CodingPatchPrompt.addFileExample(testPath)}
 
 ${CodingPatchPrompt.rules(update: false)}
 
-${CodingPromptPriority.selfCheck([
-    ...CodingPatchPrompt.checkItems(update: false),
-    '本番ソースの Update File や修正 Patch が入っている',
-    '「直しました」だけで再現コードが無い、または Markdown のコードフェンスだけでソースを出している（カードにならない）',
-  ])}
+${CodingPromptPriority.selfCheck([...CodingPatchPrompt.checkItems(update: false), '本番ソースの Update File や修正 Patch が入っている', '「直しました」だけで再現コードが無い、または Markdown のコードフェンスだけでソースを出している（カードにならない）'])}
 
 次のターン以降（人がテストを回したあと、または続きの依頼）:
 - 再現が安定するまで test/repro 側を直してよい
@@ -775,7 +741,8 @@ String codingAssistFetchLatestDocsPrompt(
   String draft, {
   bool applyCustom = true,
 }) {
-  final builtIn = '''
+  final builtIn =
+      '''
 【最新情報の取得・調査】
 学習データや記憶だけで答えず、**先に** `fetch_library_docs` で版付き docs を取ってから調査・回答する。
 ローカルのコード（hover や依存の実体）を見ても直らないことが多いので、Web の docs を先に取る。
@@ -797,10 +764,7 @@ docs は、使用中の版（lock／package_config の版。`version` を指定�
 - 使い方・設定・エラーの原因の根拠は docs を先に取る。ただし、コードが通るかの事実（シグネチャの有無）は hover / go_to_definition を正とする。食い違うときは hover を取り、食い違いを回答に1行で書く
 - ソース全文をネットに送る内容にしない（library・version・短い query のみ）
 
-${CodingPromptPriority.selfCheck([
-    'fetch_library_docs を1回も呼ばないまま、結論や Patch を出している',
-    'docs で取れなかったのに、取れたような書き方をしている',
-  ])}
+${CodingPromptPriority.selfCheck(['fetch_library_docs を1回も呼ばないまま、結論や Patch を出している', 'docs で取れなかったのに、取れたような書き方をしている'])}
 ''';
   final rules = _customOr(
     CodingCustomPromptId.fetchLatestDocs,
@@ -821,7 +785,8 @@ String codingAssistFetchUrlInvestigatePrompt(
   String draft, {
   bool applyCustom = true,
 }) {
-  final builtIn = '''
+  final builtIn =
+      '''
 【URL を読んで調査】
 ブラウザ等で人が選んだページを根拠にする。学習データや記憶だけで結論を出さない。
 **先に** 依頼文中の http(s) URL に対して `fetch_url` を呼んでから調査・回答する。
@@ -842,10 +807,7 @@ String codingAssistFetchUrlInvestigatePrompt(
 - ソース全文をネットに送る内容にしない（取得するのは公開 URL の本文のみ）
 - 上限を超えた URL は取得しない。読めなかった URL があることを回答に1行で書く
 
-${CodingPromptPriority.selfCheck([
-    '依頼文に URL があるのに、fetch_url を1回も呼ばないまま、結論や Patch を出している',
-    '依頼文に無い URL を取得している',
-  ])}
+${CodingPromptPriority.selfCheck(['依頼文に URL があるのに、fetch_url を1回も呼ばないまま、結論や Patch を出している', '依頼文に無い URL を取得している'])}
 ''';
   final rules = _customOr(
     CodingCustomPromptId.fetchUrlInvestigate,
@@ -866,11 +828,9 @@ const codingAssistTaskDecomposeHint =
     '押すと適用（もう一度で解除）。最初に目的、続けて細かい実行タスクを出す指示を送信時に付けます。ソースは出しません。';
 
 /// 「タスク評価」用。分解結果を別会話で見直す。元の依頼文は含めない。
-String codingAssistTaskEvaluatePrompt(
-  String tasks, {
-  bool applyCustom = true,
-}) {
-  final builtIn = '''
+String codingAssistTaskEvaluatePrompt(String tasks, {bool applyCustom = true}) {
+  final builtIn =
+      '''
 【タスク評価の指示】
 これはタスクを出した会話の続きではありません。下のタスク案を、初めて見るものとして評価してください。
 同じ流れで出した側が「問題ない」とまとめるのを避けるため、別の会話に移しています。
@@ -902,11 +862,7 @@ String codingAssistTaskEvaluatePrompt(
 判定が「このまま」のときは「直し後のタスク: なし」。
 要修正のときは、実行できる粒度でタスクを書き直す。
 
-${CodingPromptPriority.selfCheck([
-    'ソースコード、パッチ、Begin/End Patch、実装そのものが入っている',
-    '元の依頼文を再構成している',
-    '指摘が「問題なし」の一言だけで、確認した内容が書かれていない',
-  ])}
+${CodingPromptPriority.selfCheck(['ソースコード、パッチ、Begin/End Patch、実装そのものが入っている', '元の依頼文を再構成している', '指摘が「問題なし」の一言だけで、確認した内容が書かれていない'])}
 ''';
   final rules = _customOr(
     CodingCustomPromptId.taskEvaluate,
@@ -926,12 +882,116 @@ const codingAssistTaskEvaluateHint =
 const codingAssistRunFlutterVerifyHint =
     '押すと適用（もう一度で解除）。送信後に flutter analyze と flutter test を実行し、何をテストしどの結果で合格か不合格かを報告させます。入力が空でも送れます。';
 
+/// ＋メニュー「誤字脱字調査」の説明。
+const codingAssistNovelTypoHint =
+    '押すと適用（もう一度で解除）。添付原稿の誤字脱字を調べます。入力が空でも、ファイルを取り込んでいれば送れます。指示は .agent/rules/typo.md。';
+
+/// ＋メニュー「読者の違和感調査」の説明。
+const codingAssistNovelReaderHint =
+    '押すと適用（もう一度で解除）。読者として引っかかる箇所を指摘します。入力が空でも、ファイルを取り込んでいれば送れます。指示は .agent/rules/reader.md。';
+
+/// ＋メニュー「ここまでのあらすじ調査」の説明。
+const codingAssistNovelSynopsisHint =
+    '押すと適用（もう一度で解除）。添付の範囲だけであらすじをまとめます。入力が空でも、ファイルを取り込んでいれば送れます。指示は .agent/rules/synopsis.md。';
+
+/// ＋メニュー「keywords抽出調査」の説明。
+const codingAssistNovelKeywordsHint =
+    '押すと適用（もう一度で解除）。原稿から keywords.md に無い項目を足す案を出します。入力が空でも、ファイルを取り込んでいれば送れます。指示は .agent/rules/keywords_extract.md。';
+
+/// ＋メニュー「代筆モード」の説明。
+const codingAssistNovelGhostwriteHint =
+    '押すと適用（もう一度で解除）。添付原稿の続きを同じ文体で足します。入力が空でも、ファイルを取り込んでいれば送れます。指示は .agent/rules/ghostwrite.md。';
+
+/// 小説の＋。入力が空でも、ルールファイルの指示を返す。
+String codingAssistNovelAssistPrompt(
+  String draft, {
+  required CodingPromptAction action,
+  String? workspaceRoot,
+  bool omitReadFile = false,
+}) {
+  final spec = CodingNovelAgentRules.specFor(action);
+  final rules = CodingNovelAgentRules.load(workspaceRoot, spec);
+  final buf = StringBuffer();
+  final body = draft.trim();
+  if (body.isNotEmpty) {
+    buf
+      ..writeln(body)
+      ..writeln();
+  }
+  buf
+    ..writeln('【${action.menuLabel}】')
+    ..writeln('指示の正本: ${spec.relativePath}')
+    ..writeln(rules)
+    ..writeln()
+    ..writeln(
+      '対象は添付の原稿（【開いているファイル】または選択範囲）だけ。'
+      'そのパスは read_file しない。添付に無い本文は想像しない。'
+      '入力欄が空でも、添付が依頼です。',
+    );
+  if (action.novelWritesFile) {
+    buf
+      ..writeln()
+      ..writeln(_novelWriteShape(action, omitReadFile: omitReadFile));
+  } else {
+    buf.writeln('Begin/End Patch は出さない。原稿も keywords.md も変更しない。');
+  }
+  return buf.toString().trim();
+}
+
+String _novelWriteShape(
+  CodingPromptAction action, {
+  required bool omitReadFile,
+}) {
+  final format = CodingPatchPrompt.rules(
+    add: false,
+    bodyName: CodingPatchPrompt.bodyFromSupplied,
+  );
+  if (action == CodingPromptAction.novelKeywords) {
+    final readKeywords = omitReadFile
+        ? 'keywords.md が添付に無ければ、本文を書かず `不足: keywords.md` とだけ書いて止める。'
+        : 'keywords.md が添付に無ければ read_file してから足す。原稿のパスは読まない。';
+    return '''
+書き出し（この形だけ。カードにするため）:
+- 変えるのはワークスペース直下の keywords.md だけ。原稿は変更しない
+- $readKeywords
+$format
+
+見本（中身は原稿に合わせる。見出し行は書かない）:
+*** Begin Patch
+*** Update File: keywords.md
+@@
+ # 地名
++
++## 新しい地名
++
++（原稿にある説明だけ）
+*** End Patch
+''';
+  }
+  return '''
+書き出し（この形だけ。カードにするため）:
+- 添付原稿の相対パスへ、末尾に続きを足す Update File。既存本文を消す - は出さない
+- 直前の2〜3行を文脈行（行頭スペース1つ）にし、続きは + 行
+$format
+
+見本（パスと文は添付に合わせる）:
+*** Begin Patch
+*** Update File: chapters/01.txt
+@@
+ 原稿の末尾の行。
++
++続きの段落。
+*** End Patch
+''';
+}
+
 /// 検査・再指示の API に足す、＋の指示本文。下書きは含めない。
 String codingAssistFixedPromptRules(
   List<CodingPromptAction> applied, {
   bool omitReadFile = false,
   bool bodiesSupplied = false,
   CodingWorkspaceKind kind = CodingWorkspaceKind.flutter,
+  String? workspaceRoot,
 }) {
   if (applied.isEmpty) return '';
   return codingAssistApplyPromptActions(
@@ -940,6 +1000,7 @@ String codingAssistFixedPromptRules(
     omitReadFile: omitReadFile,
     bodiesSupplied: bodiesSupplied,
     kind: kind,
+    workspaceRoot: workspaceRoot,
   ).trim();
 }
 
@@ -950,6 +1011,7 @@ String codingAssistApplyPromptActions(
   bool omitReadFile = false,
   bool bodiesSupplied = false,
   CodingWorkspaceKind kind = CodingWorkspaceKind.flutter,
+  String? workspaceRoot,
 }) {
   var text = draft;
   for (final action in applied) {
@@ -985,7 +1047,7 @@ String codingAssistApplyPromptActions(
         text,
       ),
       CodingPromptAction.fetchUrlInvestigate =>
-          codingAssistFetchUrlInvestigatePrompt(text),
+        codingAssistFetchUrlInvestigatePrompt(text),
       CodingPromptAction.taskDecompose => codingAssistTaskDecomposePrompt(
         text,
         kind: kind,
@@ -994,6 +1056,16 @@ String codingAssistApplyPromptActions(
       CodingPromptAction.taskEvaluate => text,
       CodingPromptAction.runFlutterVerify => codingAssistRunFlutterVerifyPrompt(
         text,
+      ),
+      CodingPromptAction.novelTypo ||
+      CodingPromptAction.novelReader ||
+      CodingPromptAction.novelSynopsis ||
+      CodingPromptAction.novelKeywords ||
+      CodingPromptAction.novelGhostwrite => codingAssistNovelAssistPrompt(
+        text,
+        action: action,
+        workspaceRoot: workspaceRoot,
+        omitReadFile: omitReadFile,
       ),
       CodingPromptAction.attachSelection => text,
     };

@@ -222,10 +222,7 @@ abstract final class CodingWorkspaceKindDetect {
     final file = File(p.join(rootPath, novelMarkerFileName));
     if (await file.exists()) return;
     try {
-      await file.writeAsString(
-        '# LMCode novel workspace\n',
-        flush: true,
-      );
+      await file.writeAsString('# LMCode novel workspace\n', flush: true);
     } catch (_) {}
   }
 
@@ -247,7 +244,8 @@ abstract final class CodingWorkspaceKindDetect {
   };
 
   /// Flutter の機能追加・修正で、`test/` に回帰テストを同梱する指示（組み込み既定）。
-  static const flutterRegressionTestRuleBuiltIn = '''
+  static const flutterRegressionTestRuleBuiltIn =
+      '''
 Flutter の回帰テスト（Flutter ワークスペースで、Dart の振る舞いを追加または修正するときだけ）:
 - 実装と同じ応答で test/ の *_test.dart も追加または更新する。一部の修正で他の機能が壊れないことを、あとから走る flutter test で見つける
 - 出す前に list_dir または grep で test/ を見る。対象の *_test.dart があれば Update File、無ければ Add File。${CodingReadPrompt.searchOnlyWhenAllowed}
@@ -261,9 +259,9 @@ Flutter の回帰テスト（Flutter ワークスペースで、Dart の振る�
   /// Flutter の機能追加・修正で、`test/` に回帰テストを同梱する指示。
   /// 平文送信は system に、＋メニューの実装系は user 側にも載せる。
   static String get flutterRegressionTestRule => CodingCustomPrompts.apply(
-        CodingCustomPromptId.flutterRegression,
-        flutterRegressionTestRuleBuiltIn,
-      );
+    CodingCustomPromptId.flutterRegression,
+    flutterRegressionTestRuleBuiltIn,
+  );
 
   static CodingCustomPromptId systemPromptId(CodingWorkspaceKind kind) =>
       switch (kind) {
@@ -421,10 +419,7 @@ ${CodingPromptPriority.selfCheck(CodingPatchPrompt.checkItems(), when: 'Patch �
             samplesFor(kind).updateFile,
           );
     if (!applyCustom) return builtIn;
-    return CodingCustomPrompts.apply(
-      CodingCustomPromptId.symbolTools,
-      builtIn,
-    );
+    return CodingCustomPrompts.apply(CodingCustomPromptId.symbolTools, builtIn);
   }
 
   /// 言語サーバ起動時だけ system に足す（S16 検討: シンボル探索）。
@@ -460,115 +455,114 @@ ${CodingPromptPriority.selfCheck(CodingPatchPrompt.checkItems(), when: 'Patch �
   static String _builtInSystemPrompt(
     CodingWorkspaceKind kind, {
     required String regression,
-  }) =>
-      switch (kind) {
-        CodingWorkspaceKind.flutter => _promptBody(
-            roleLine:
-                'あなたは Flutter（iOS/Android）開発向けのローカル・コーディングアシスタントです。',
-            listDirExample: 'lib',
-            readFileExample: 'lib/main.dart',
-            grepPathExample: 'lib',
-            updateFileExample: 'lib/example.dart',
-            pathNotes:
-                '- ルートの README.md / pubspec.yaml も対象。無いと決めつけない\n'
-                '- 優先候補: pubspec.yaml、lib/**、test/**\n'
-                '$regression',
-          ),
-        CodingWorkspaceKind.swiftXcode => _promptBody(
-            roleLine:
-                'あなたは Xcode（Swift / SwiftUI / UIKit）開発向けのローカル・コーディングアシスタントです。'
-                '書き込み後のビルドはアプリが実行します。シミュレータの操作はしません。',
-            listDirExample: 'Sources',
-            readFileExample: 'Sources/App/ContentView.swift',
-            grepPathExample: 'Sources',
-            updateFileExample: 'Sources/App/ContentView.swift',
-            pathNotes:
-                '- ルートの README.md / Package.swift / Info.plist も対象。無いと決めつけない\n'
-                '- 優先候補: Package.swift、Sources/**、App/**、プロジェクト名と同じフォルダ/**/*.swift\n'
-                '- 新規ファイルはディレクトリ付き（例: App/ContentView.swift や プロジェクト名/ContentView.swift）。ファイル名だけは不可\n'
-                '- ワークスペースのフォルダ名と同じ先頭ディレクトリは残す。落とすとファイル名だけになる\n'
-                '- Package.swift だけなら新規 Swift は Sources/ 配下（swift build が拾う）\n'
-                '- Xcode プロジェクトの新規 .swift は既存のソースフォルダに置く。アプリがターゲットへ足す。.pbxproj は編集しない\n'
-                '- lib/ や test/ や pubspec.yaml は Flutter 用。Swift では使わない',
-          ),
-        CodingWorkspaceKind.react => _promptBody(
-            roleLine:
-                'あなたは React（React / Next.js / Vite 等）開発向けのローカル・コーディングアシスタントです。'
-                'npm install・ビルド・開発サーバ起動は対象外です。',
-            listDirExample: 'src',
-            readFileExample: 'src/App.tsx',
-            grepPathExample: 'src',
-            updateFileExample: 'src/App.tsx',
-            pathNotes:
-                '- ルートの README.md / package.json / tsconfig.json も対象。無いと決めつけない\n'
-                '- 優先候補: package.json、src/**、app/**、pages/**、components/**、*.tsx／*.jsx\n'
-                '- node_modules / .next / dist は除外済みのことが多い',
-          ),
-        CodingWorkspaceKind.android => _promptBody(
-            roleLine:
-                'あなたは Android（Java / Kotlin）開発向けのローカル・コーディングアシスタントです。'
-                'Gradle ビルド・エミュレータ起動は対象外です。',
-            listDirExample: 'app/src/main',
-            readFileExample: 'app/src/main/java/com/example/MainActivity.kt',
-            grepPathExample: 'app/src',
-            updateFileExample: 'app/src/main/java/com/example/MainActivity.kt',
-            pathNotes:
-                '- ルートの README.md / settings.gradle(.kts) / build.gradle(.kts) / gradle.properties も対象。無いと決めつけない\n'
-                '- 優先候補: AndroidManifest.xml、app/src/**、*.kt／*.java、app/build.gradle(.kts)\n'
-                '- .gradle / build / .cxx は除外済みのことが多い',
-          ),
-        CodingWorkspaceKind.platformio => _promptBody(
-            roleLine:
-                'あなたは PlatformIO（C/C++）開発向けのローカル・コーディングアシスタントです。'
-                'ビルド・書き込み・シリアルモニタはアプリのターミナルが実行します。',
-            listDirExample: 'src',
-            readFileExample: 'src/main.cpp',
-            grepPathExample: 'src',
-            updateFileExample: 'src/main.cpp',
-            pathNotes:
-                '- ルートの README.md / platformio.ini も対象。無いと決めつけない\n'
-                '- 優先候補: platformio.ini、src/**、include/**、lib/**\n'
-                '- .pio はビルド成果物。編集しない\n'
-                '- Dart の lib/ や test/ の配置は使わない',
-          ),
-        CodingWorkspaceKind.python => _promptBody(
-            roleLine:
-                'あなたは Python 開発向けのローカル・コーディングアシスタントです。'
-                'pip install・仮想環境作成・テスト実行は対象外です。',
-            listDirExample: 'src',
-            readFileExample: 'src/app/main.py',
-            grepPathExample: 'src',
-            updateFileExample: 'src/app/main.py',
-            pathNotes:
-                '- ルートの README.md / pyproject.toml / requirements.txt / setup.py も対象。無いと決めつけない\n'
-                '- 優先候補: pyproject.toml、requirements.txt、src/**、tests/**、*.py\n'
-                '- __pycache__ / .venv は除外済みのことが多い',
-          ),
-        CodingWorkspaceKind.novel => _promptBody(
-            roleLine:
-                'あなたは小説執筆向けのローカル・アシスタントです。'
-                '原稿は主に .txt。ルビは小説家になろう記法（|漢字《かんじ》）を使う。',
-            listDirExample: 'chapters',
-            readFileExample: 'chapters/01.txt',
-            grepPathExample: 'chapters',
-            updateFileExample: 'chapters/01.txt',
-            pathNotes:
-                '- ルートの README.md / .lmcode-novel も対象。無いと決めつけない\n'
-                '- 優先候補: *.txt、chapters/**、notes/**\n'
-                '- プログラムの lib/ やテストは対象外。地の文とセリフの空行・字下げは既存原稿に合わせる\n'
-                '- 文書向けは節単位の文脈 hunk でよい。Begin/End Patch 形式は守る。置換範囲は書かない',
-          ),
-        CodingWorkspaceKind.generic => _promptBody(
-            roleLine: 'あなたはローカル・コーディングアシスタントです。',
-            listDirExample: '.',
-            readFileExample: 'README.md',
-            grepPathExample: '.',
-            updateFileExample: 'src/example.txt',
-            pathNotes:
-                '- ルートの README.md も対象。無いと決めつけない\n'
-                '- 新規ファイルはディレクトリ付き。ファイル名だけは不可。lib/ を既定にしない',
-          ),
-      };
+  }) => switch (kind) {
+    CodingWorkspaceKind.flutter => _promptBody(
+      roleLine: 'あなたは Flutter（iOS/Android）開発向けのローカル・コーディングアシスタントです。',
+      listDirExample: 'lib',
+      readFileExample: 'lib/main.dart',
+      grepPathExample: 'lib',
+      updateFileExample: 'lib/example.dart',
+      pathNotes:
+          '- ルートの README.md / pubspec.yaml も対象。無いと決めつけない\n'
+          '- 優先候補: pubspec.yaml、lib/**、test/**\n'
+          '$regression',
+    ),
+    CodingWorkspaceKind.swiftXcode => _promptBody(
+      roleLine:
+          'あなたは Xcode（Swift / SwiftUI / UIKit）開発向けのローカル・コーディングアシスタントです。'
+          '書き込み後のビルドはアプリが実行します。シミュレータの操作はしません。',
+      listDirExample: 'Sources',
+      readFileExample: 'Sources/App/ContentView.swift',
+      grepPathExample: 'Sources',
+      updateFileExample: 'Sources/App/ContentView.swift',
+      pathNotes:
+          '- ルートの README.md / Package.swift / Info.plist も対象。無いと決めつけない\n'
+          '- 優先候補: Package.swift、Sources/**、App/**、プロジェクト名と同じフォルダ/**/*.swift\n'
+          '- 新規ファイルはディレクトリ付き（例: App/ContentView.swift や プロジェクト名/ContentView.swift）。ファイル名だけは不可\n'
+          '- ワークスペースのフォルダ名と同じ先頭ディレクトリは残す。落とすとファイル名だけになる\n'
+          '- Package.swift だけなら新規 Swift は Sources/ 配下（swift build が拾う）\n'
+          '- Xcode プロジェクトの新規 .swift は既存のソースフォルダに置く。アプリがターゲットへ足す。.pbxproj は編集しない\n'
+          '- lib/ や test/ や pubspec.yaml は Flutter 用。Swift では使わない',
+    ),
+    CodingWorkspaceKind.react => _promptBody(
+      roleLine:
+          'あなたは React（React / Next.js / Vite 等）開発向けのローカル・コーディングアシスタントです。'
+          'npm install・ビルド・開発サーバ起動は対象外です。',
+      listDirExample: 'src',
+      readFileExample: 'src/App.tsx',
+      grepPathExample: 'src',
+      updateFileExample: 'src/App.tsx',
+      pathNotes:
+          '- ルートの README.md / package.json / tsconfig.json も対象。無いと決めつけない\n'
+          '- 優先候補: package.json、src/**、app/**、pages/**、components/**、*.tsx／*.jsx\n'
+          '- node_modules / .next / dist は除外済みのことが多い',
+    ),
+    CodingWorkspaceKind.android => _promptBody(
+      roleLine:
+          'あなたは Android（Java / Kotlin）開発向けのローカル・コーディングアシスタントです。'
+          'Gradle ビルド・エミュレータ起動は対象外です。',
+      listDirExample: 'app/src/main',
+      readFileExample: 'app/src/main/java/com/example/MainActivity.kt',
+      grepPathExample: 'app/src',
+      updateFileExample: 'app/src/main/java/com/example/MainActivity.kt',
+      pathNotes:
+          '- ルートの README.md / settings.gradle(.kts) / build.gradle(.kts) / gradle.properties も対象。無いと決めつけない\n'
+          '- 優先候補: AndroidManifest.xml、app/src/**、*.kt／*.java、app/build.gradle(.kts)\n'
+          '- .gradle / build / .cxx は除外済みのことが多い',
+    ),
+    CodingWorkspaceKind.platformio => _promptBody(
+      roleLine:
+          'あなたは PlatformIO（C/C++）開発向けのローカル・コーディングアシスタントです。'
+          'ビルド・書き込み・シリアルモニタはアプリのターミナルが実行します。',
+      listDirExample: 'src',
+      readFileExample: 'src/main.cpp',
+      grepPathExample: 'src',
+      updateFileExample: 'src/main.cpp',
+      pathNotes:
+          '- ルートの README.md / platformio.ini も対象。無いと決めつけない\n'
+          '- 優先候補: platformio.ini、src/**、include/**、lib/**\n'
+          '- .pio はビルド成果物。編集しない\n'
+          '- Dart の lib/ や test/ の配置は使わない',
+    ),
+    CodingWorkspaceKind.python => _promptBody(
+      roleLine:
+          'あなたは Python 開発向けのローカル・コーディングアシスタントです。'
+          'pip install・仮想環境作成・テスト実行は対象外です。',
+      listDirExample: 'src',
+      readFileExample: 'src/app/main.py',
+      grepPathExample: 'src',
+      updateFileExample: 'src/app/main.py',
+      pathNotes:
+          '- ルートの README.md / pyproject.toml / requirements.txt / setup.py も対象。無いと決めつけない\n'
+          '- 優先候補: pyproject.toml、requirements.txt、src/**、tests/**、*.py\n'
+          '- __pycache__ / .venv は除外済みのことが多い',
+    ),
+    CodingWorkspaceKind.novel => _promptBody(
+      roleLine:
+          'あなたは小説執筆向けのローカル・アシスタントです。'
+          '原稿は主に .txt。ルビは小説家になろう記法（|漢字《かんじ》）を使う。',
+      listDirExample: 'chapters',
+      readFileExample: 'chapters/01.txt',
+      grepPathExample: 'chapters',
+      updateFileExample: 'chapters/01.txt',
+      pathNotes:
+          '- ルートの README.md / .lmcode-novel も対象。無いと決めつけない\n'
+          '- 優先候補: *.txt、chapters/**、notes/**\n'
+          '- プログラムの lib/ やテストは対象外。地の文とセリフの空行・字下げは既存原稿に合わせる\n'
+          '- 文書向けは節単位の文脈 hunk でよい。Begin/End Patch 形式は守る。置換範囲は書かない\n'
+          '- 小説の指示文は .agent/rules/（README.md が索引）。開いたときに無いファイルだけ作り、既存は上書きしない',
+    ),
+    CodingWorkspaceKind.generic => _promptBody(
+      roleLine: 'あなたはローカル・コーディングアシスタントです。',
+      listDirExample: '.',
+      readFileExample: 'README.md',
+      grepPathExample: '.',
+      updateFileExample: 'src/example.txt',
+      pathNotes:
+          '- ルートの README.md も対象。無いと決めつけない\n'
+          '- 新規ファイルはディレクトリ付き。ファイル名だけは不可。lib/ を既定にしない',
+    ),
+  };
 }
 
 /// ＋メニューがパス例に使う、ワークスペース種別ごとの見本。

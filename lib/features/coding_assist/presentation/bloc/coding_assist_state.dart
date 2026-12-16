@@ -301,6 +301,10 @@ final class CodingAssistState extends Equatable {
     if (appliedPromptActions.contains(CodingPromptAction.wireframeUi)) {
       return true;
     }
+    // 小説の＋は、入力が空でも送信ボタンを押せる。対象ファイルが無いときは送信側で止める。
+    if (appliedPromptActions.any((action) => action.isNovelAssist)) {
+      return true;
+    }
     // 入力空でも取り込み／選択範囲／フォルダ構造があれば送信可
     return attachedOpenFiles.isNotEmpty ||
         attachedSelection != null ||
@@ -662,7 +666,9 @@ final class CodingAssistState extends Equatable {
     warningLevel,
     agentPaneMode,
     selectedLogPackId,
-    logPackSummaries.map((p) => '${p.id}:${p.name}:${p.updatedAt.toIso8601String()}'),
+    logPackSummaries.map(
+      (p) => '${p.id}:${p.name}:${p.updatedAt.toIso8601String()}',
+    ),
     logSavedQueries.map((q) => '${q.id}:${q.name}:${q.query}'),
   ];
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:equatable/equatable.dart';
 
 import '../../../api_settings/domain/entities/custom_llm_model.dart';
@@ -25,10 +27,7 @@ final class CodingAssistStarted extends CodingAssistEvent {
 }
 
 final class CodingAssistOpenWorkspaceRequested extends CodingAssistEvent {
-  const CodingAssistOpenWorkspaceRequested(
-    this.rootPath, {
-    this.forceKind,
-  });
+  const CodingAssistOpenWorkspaceRequested(this.rootPath, {this.forceKind});
   final String rootPath;
 
   /// 指定時は自動判定を上書き（小説ワークスペースとして開く等）。
@@ -145,6 +144,21 @@ final class CodingAssistSaveTabRequested extends CodingAssistEvent {
 
   @override
   List<Object?> get props => [relativePath];
+}
+
+/// 未保存タブを1分ごとに退避する。
+final class CodingAssistUnsavedBackupTick extends CodingAssistEvent {
+  const CodingAssistUnsavedBackupTick();
+}
+
+/// 戻るときの破棄。開いているタブの退避を消す。
+final class CodingAssistDiscardUnsavedBackupsRequested
+    extends CodingAssistEvent {
+  // Completer は const にできない。
+  // ignore: prefer_const_constructors_in_immutables
+  CodingAssistDiscardUnsavedBackupsRequested(this.done);
+
+  final Completer<void> done;
 }
 
 final class CodingAssistDraftChanged extends CodingAssistEvent {
@@ -490,7 +504,8 @@ final class CodingAssistAgentAutoRunChanged extends CodingAssistEvent {
 }
 
 /// 自動実行 ON 時にモデルの `read_file` を許可するか。llama-server は再起動しない。
-final class CodingAssistAgentAutoAllowReadFileChanged extends CodingAssistEvent {
+final class CodingAssistAgentAutoAllowReadFileChanged
+    extends CodingAssistEvent {
   const CodingAssistAgentAutoAllowReadFileChanged(this.enabled);
   final bool enabled;
 
@@ -612,11 +627,11 @@ final class CodingAssistNovelSettingsChanged extends CodingAssistEvent {
 
   @override
   List<Object?> get props => [
-        settings.indentCount,
-        settings.indentSpace,
-        settings.indentDialogue,
-        settings.dialogueDelimiters,
-      ];
+    settings.indentCount,
+    settings.indentSpace,
+    settings.indentDialogue,
+    settings.dialogueDelimiters,
+  ];
 }
 
 /// 小説キーワード `keywords.md` をディスクから再読込（無ければ作成）。

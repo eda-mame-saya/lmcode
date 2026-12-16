@@ -446,10 +446,7 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
       return;
     }
     _clangdRoot = root;
-    await _clangdLsp.attachWorkspace(
-      workspaceRoot: root,
-      pioExecutable: pio,
-    );
+    await _clangdLsp.attachWorkspace(workspaceRoot: root, pioExecutable: pio);
   }
 
   void _onEditorSelectionChanged() {
@@ -1327,6 +1324,8 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
       );
       _leaveCheckOpen = false;
       if (!discard || !context.mounted) return;
+      await context.read<CodingAssistBloc>().discardUnsavedBackups();
+      if (!context.mounted) return;
     }
     setState(() => _allowPop = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {

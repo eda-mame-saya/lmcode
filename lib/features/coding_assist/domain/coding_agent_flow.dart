@@ -212,6 +212,10 @@ abstract final class CodingAgentFlow {
     if (a.contains(CodingPromptAction.wireframeUi)) {
       return _buildWireframe(i, draft);
     }
+    final novel = i.actions.where((action) => action.isNovelAssist);
+    if (novel.isNotEmpty) {
+      return _buildNovel(i, draft, novel.first);
+    }
     final isFlutter = i.kind == CodingWorkspaceKind.flutter;
     final isSwift = i.kind == CodingWorkspaceKind.swiftXcode;
     final kindLabel = CodingWorkspaceKindDetect.displayLabel(i.kind);
@@ -735,6 +739,105 @@ abstract final class CodingAgentFlow {
             : 'Patch を自動で適用して終わります。テストは走りません。',
       CodingFlowWrites.none => '回答するだけです。',
     };
+  }
+
+  static CodingAgentFlowPreview _buildNovel(
+    CodingAgentFlowInput i,
+    String draft,
+    CodingPromptAction action,
+  ) {
+    final writesFile = action.novelWritesFile;
+    final writes = !writesFile
+        ? CodingFlowWrites.none
+        : (i.autoApply ? CodingFlowWrites.auto : CodingFlowWrites.approval);
+    final picked = [for (final item in i.actions) item.shortLabel];
+    final sendParts = <String>[
+      if (draft.isNotEmpty) '「${_clip(draft, 36)}」',
+      if (i.hasAttachments) '添付あり',
+      if (picked.isNotEmpty) '＋: ${picked.join('・')}',
+    ];
+    final generateDetail = switch (action) {
+      CodingPromptAction.novelKeywords =>
+        'keywords.md に無い項目だけを Update で足す。原稿は変えない',
+      CodingPromptAction.novelGhostwrite => '添付原稿の末尾に、同じ文体の続きを Update で足す',
+      _ => '指摘または要約だけ。Patch は出さない（最大 ${i.maxRounds} 往復）',
+    };
+    final steps = <CodingFlowStep>[
+      CodingFlowStep(
+        CodingFlowStepKind.send,
+        '指示を送信',
+        detail: sendParts.isEmpty ? '（入力なし）' : sendParts.join('　'),
+      ),
+      CodingFlowStep(
+        CodingFlowStepKind.generate,
+        writesFile ? 'Patch を生成' : '調査結果を文章で回答',
+        detail: generateDetail,
+      ),
+      if (writesFile)
+        CodingFlowStep(
+          i.autoApply ? CodingFlowStepKind.apply : CodingFlowStepKind.manual,
+          i.autoApply ? 'Patch を自動適用' : '適用カードを確認する',
+          detail: i.autoApply
+              ? '確認カードは出さない。analyze／test は走らない'
+              : '承認するまでファイルは変わりません',
+        ),
+      const CodingFlowStep(
+        CodingFlowStepKind.skip,
+        'analyze／test は走らない',
+        detail: '小説の指示は Flutter の検証に入らない',
+      ),
+    ];
+    final headline = switch (action) {
+      CodingPromptAction.novelTypo => '添付原稿の誤字脱字を調べ、指摘だけ返します。',
+      CodingPromptAction.novelReader => '読者として引っかかる箇所を指摘します。原稿は変えません。',
+      CodingPromptAction.novelSynopsis => '添付の範囲だけで、ここまでのあらすじをまとめます。',
+      CodingPromptAction.novelKeywords => '原稿から keywords.md に無い項目を抜き、追記案を出します。',
+      CodingPromptAction.novelGhostwrite => '添付原稿の続きを、同じ文体で末尾に足します。',
+      _ => '小説の指示を実行します。',
+    };
+    return CodingAgentFlowPreview(
+      headline: headline,
+      verdict: CodingFlowVerdict(
+        writes: writes,
+        writesMaybe: false,
+        verifies: CodingFlowVerifies.none,
+        autoFixSets: 0,
+      ),
+      steps: List.unmodifiable(steps),
+      loop: null,
+      endings: [
+        if (!writesFile)
+          const CodingFlowEnding(
+            CodingFlowEndingKind.success,
+            '調査結果を回答して終了',
+            detail: 'ファイルは変わりません',
+          )
+        else if (i.autoApply)
+          const CodingFlowEnding(
+            CodingFlowEndingKind.success,
+            '適用して終了',
+            detail: 'analyze／test は走りません',
+          )
+        else
+          const CodingFlowEnding(
+            CodingFlowEndingKind.manual,
+            'Patch の承認待ちで終了',
+            detail: '承認するまでファイルは変わりません',
+          ),
+      ],
+      notes: [
+        if (!i.hasAttachments) '対象ファイルがありません。開いているファイルを取り込んでから送信します。',
+        if (draft.isEmpty && i.hasAttachments)
+          '入力欄は空です。添付した原稿に対して、選んだ指示を実行します。',
+        '指示文は .agent/rules/ の対応ファイルです。編集すると次の送信から変わります。',
+      ],
+      assumptions: [
+        '自動実行 ${i.autoApply ? 'ON' : 'OFF'}',
+        CodingWorkspaceKindDetect.displayLabel(i.kind),
+        if (i.patternLabel.isNotEmpty) i.patternLabel,
+        '往復 最大 ${i.maxRounds}',
+      ],
+    );
   }
 
   static String _clip(String text, int max) {
