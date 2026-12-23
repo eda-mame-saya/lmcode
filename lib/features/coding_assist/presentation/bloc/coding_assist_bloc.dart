@@ -65,6 +65,7 @@ import '../../domain/coding_pubspec_package_change.dart';
 import '../../domain/coding_swift_launch.dart';
 import '../../domain/coding_symbol_index.dart';
 import '../../domain/coding_task_evaluation.dart';
+import '../../domain/coding_editor_file_kind.dart';
 import '../../domain/coding_file_tree.dart';
 import '../../domain/coding_text_file.dart';
 import '../../domain/coding_unsaved_backup.dart';
@@ -116,6 +117,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     on<CodingAssistAddWorkspaceFolderRequested>(_onAddWorkspaceFolder);
     on<CodingAssistRemoveWorkspaceFolderRequested>(_onRemoveWorkspaceFolder);
     on<CodingAssistOpenFileRequested>(_onOpenFile);
+    on<CodingAssistDroppedFilesRequested>(_onDroppedFiles);
     on<CodingAssistRevealLineConsumed>(_onRevealLineConsumed);
     on<CodingAssistRevealInTreeRequested>(_onRevealInTree);
     on<CodingAssistRevealInTreeConsumed>(_onRevealInTreeConsumed);
@@ -1963,7 +1965,10 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         0,
         (sum, folder) => sum + folder.index.relativeFiles.length,
       );
-      final restored = await _restoredUnsavedTabs(folders);
+      final restored = [
+        ...await _restoredUnsavedTabs(folders),
+        ..._externalTabsOf(state.openTabs),
+      ];
       if (restored.isNotEmpty && index.kind == CodingWorkspaceKind.novel) {
         final label = folders.length > 1 ? anchor.label : null;
         for (final tab in restored) {
@@ -2106,18 +2111,15 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
               ? [
                   for (final tab in state.openTabs)
                     tab.copyWith(
-                      relativePath: CodingWorkspaceSession.addPrefix(
-                        anchorLabel,
+                      relativePath: _workspaceTabPathAfterPrefix(
                         tab.relativePath,
+                        anchorLabel,
                       ),
                     ),
                 ]
               : state.openTabs,
           activeTabPath: becameMulti && state.activeTabPath != null
-              ? CodingWorkspaceSession.addPrefix(
-                  anchorLabel,
-                  state.activeTabPath!,
-                )
+              ? _workspaceTabPathAfterPrefix(state.activeTabPath!, anchorLabel)
               : state.activeTabPath,
           pendingPatches: becameMulti
               ? [
@@ -2198,14 +2200,21 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     final rest = [...folders]..removeAt(index);
     if (rest.isEmpty) {
       _resetFlutterVerifyCycle();
+      final keptExternal = _externalTabsOf(state.openTabs);
+      final activeExternal =
+          state.activeTabPath != null &&
+              codingIsExternalTabPath(state.activeTabPath!)
+          ? state.activeTabPath
+          : (keptExternal.isEmpty ? null : keptExternal.last.relativePath);
       emit(
         state.copyWith(
           clearWorkspace: true,
           clearIndex: true,
           clearGitBranch: true,
           clearThread: true,
-          openTabs: const [],
-          clearActiveTab: true,
+          openTabs: keptExternal,
+          activeTabPath: activeExternal,
+          clearActiveTab: activeExternal == null,
           pendingPatches: const [],
           screenDesignCards: const [],
           clearScreenDesignQuestion: true,
@@ -2230,11 +2239,15 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     );
     final keptTabs = <CodingOpenTab>[
       for (final tab in state.openTabs)
-        if (remap(tab.relativePath) case final next?)
+        if (codingIsExternalTabPath(tab.relativePath))
+          tab
+        else if (remap(tab.relativePath) case final next?)
           tab.copyWith(relativePath: next),
     ];
     String? active = state.activeTabPath == null
         ? null
+        : codingIsExternalTabPath(state.activeTabPath!)
+        ? state.activeTabPath
         : remap(state.activeTabPath!);
     if (state.activeTabPath != null && active == null) {
       active = keptTabs.isEmpty ? null : keptTabs.last.relativePath;
@@ -2446,6 +2459,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
   }
 
   CodingWorkspaceLocation? _locationOf(String workspacePath) {
+    if (codingIsExternalTabPath(workspacePath)) return null;
     final folders = state.workspaceFolders;
     if (folders.isEmpty) {
       final root = state.workspaceRoot;
@@ -2470,13 +2484,33 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     );
   }
 
-  String? _absoluteOf(String workspacePath) =>
-      _locationOf(workspacePath)?.absolute;
+  String? _absoluteOf(String workspacePath) {
+    if (codingIsExternalTabPath(workspacePath)) {
+      return p.normalize(workspacePath);
+    }
+    return _locationOf(workspacePath)?.absolute;
+  }
 
   File? _fileAt(String workspacePath) {
     final abs = _absoluteOf(workspacePath);
     if (abs == null) return null;
     return File(abs);
+  }
+
+  CodingOpenTab? _tabByPath(String path) {
+    return state.openTabs.where((t) => t.relativePath == path).firstOrNull;
+  }
+
+  List<CodingOpenTab> _externalTabsOf(Iterable<CodingOpenTab> tabs) {
+    return [
+      for (final tab in tabs)
+        if (codingIsExternalTabPath(tab.relativePath)) tab,
+    ];
+  }
+
+  String _workspaceTabPathAfterPrefix(String path, String anchorLabel) {
+    if (codingIsExternalTabPath(path)) return path;
+    return CodingWorkspaceSession.addPrefix(anchorLabel, path);
   }
 
   void _scheduleUnsavedBackup() {
@@ -2697,6 +2731,20 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         emit(state.copyWith(errorMessage: 'ファイルを開けません: $rel'));
         return;
       }
+      if (codingIsPreviewImagePath(rel)) {
+        emit(
+          state.copyWith(
+            openTabs: [
+              ...state.openTabs,
+              CodingOpenTab(relativePath: rel, content: '', imagePreview: true),
+            ],
+            activeTabPath: rel,
+            clearRevealLine: true,
+            bumpEditorBufferEpoch: true,
+          ),
+        );
+        return;
+      }
       final disk = await CodingTextFile.read(file);
       final backup = await CodingUnsavedBackup.read(
         workspaceRoot: resolved.location.rootPath,
@@ -2734,6 +2782,149 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     } catch (e) {
       emit(state.copyWith(errorMessage: 'ファイルを開けません: $e'));
     }
+  }
+
+  Future<void> _onDroppedFiles(
+    CodingAssistDroppedFilesRequested event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    if (event.paths.isEmpty) return;
+    final folders = state.workspaceFolders.isNotEmpty
+        ? state.workspaceFolders
+        : [
+            if (state.workspaceRoot != null && state.index != null)
+              CodingWorkspaceFolder(
+                rootPath: state.workspaceRoot!,
+                label: state.index!.rootLabel,
+                index: state.index!,
+                gitBranch: state.gitBranch,
+              ),
+          ];
+    final nextTabs = [...state.openTabs];
+    String? active = state.activeTabPath;
+    var opened = 0;
+    var skippedImages = 0;
+    var skippedDirs = 0;
+    var failed = 0;
+    var dirtyOpened = false;
+
+    for (final raw in event.paths) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) continue;
+      final directory = Directory(trimmed);
+      final file = File(trimmed);
+      final isDirectory = await directory.exists();
+      final exists = isDirectory || await file.exists();
+      final plan = codingPlanDroppedFile(
+        rawPath: trimmed,
+        exists: exists,
+        isDirectory: isDirectory,
+        folders: folders,
+      );
+      switch (plan.kind) {
+        case CodingDroppedFileKind.missing:
+          failed++;
+        case CodingDroppedFileKind.directory:
+          skippedDirs++;
+        case CodingDroppedFileKind.image:
+          skippedImages++;
+        case CodingDroppedFileKind.workspace:
+          final workspacePath = plan.workspacePath;
+          if (workspacePath == null) {
+            failed++;
+            break;
+          }
+          final resolved = _resolveWorkspaceFile(workspacePath);
+          if (resolved == null) {
+            failed++;
+            break;
+          }
+          final rel = resolved.workspacePath;
+          final already = nextTabs.where((t) => t.relativePath == rel);
+          if (already.isNotEmpty) {
+            active = rel;
+            opened++;
+            break;
+          }
+          try {
+            final diskFile = File(resolved.location.absolute);
+            final disk = await CodingTextFile.read(diskFile);
+            final backup = await CodingUnsavedBackup.read(
+              workspaceRoot: resolved.location.rootPath,
+              innerRelative: resolved.location.innerRelative,
+            );
+            var content = disk;
+            var dirty = false;
+            if (backup != null && backup != disk) {
+              content = backup;
+              dirty = true;
+              dirtyOpened = true;
+            } else if (backup != null) {
+              await CodingUnsavedBackup.delete(
+                workspaceRoot: resolved.location.rootPath,
+                innerRelative: resolved.location.innerRelative,
+              );
+            }
+            nextTabs.add(
+              CodingOpenTab(relativePath: rel, content: content, dirty: dirty),
+            );
+            active = rel;
+            opened++;
+          } catch (_) {
+            failed++;
+          }
+        case CodingDroppedFileKind.external:
+          final tabPath = plan.absolutePath;
+          final already = nextTabs.where((t) => t.relativePath == tabPath);
+          if (already.isNotEmpty) {
+            active = tabPath;
+            opened++;
+            break;
+          }
+          try {
+            final content = await CodingTextFile.read(File(plan.absolutePath));
+            nextTabs.add(
+              CodingOpenTab(relativePath: tabPath, content: content),
+            );
+            active = tabPath;
+            opened++;
+          } catch (_) {
+            failed++;
+          }
+      }
+    }
+
+    if (opened == 0) {
+      final reasons = <String>[
+        if (skippedImages > 0) '画像はツリーから開いてください',
+        if (skippedDirs > 0) 'フォルダはドロップできません',
+        if (failed > 0) '開けないファイルがあります',
+      ];
+      emit(
+        state.copyWith(
+          errorMessage: reasons.isEmpty ? '開けるファイルがありません' : reasons.join('。'),
+        ),
+      );
+      return;
+    }
+
+    final notes = <String>[
+      'ドロップしたファイルを開きました',
+      if (skippedImages > 0) '画像はツリーから開いてください',
+      if (skippedDirs > 0) 'フォルダは対象外です',
+      if (failed > 0) '一部のファイルは開けませんでした',
+    ];
+    emit(
+      state.copyWith(
+        openTabs: nextTabs,
+        activeTabPath: active,
+        clearRevealLine: true,
+        bumpEditorBufferEpoch: true,
+        workspaceStatusMessage: notes.join('。'),
+        clearError: true,
+      ),
+    );
+    if (dirtyOpened) _scheduleUnsavedBackup();
   }
 
   void _onRevealLineConsumed(
@@ -2799,6 +2990,8 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     CodingAssistTabContentChanged event,
     Emitter<CodingAssistState> emit,
   ) {
+    final current = _tabByPath(event.relativePath);
+    if (current?.imagePreview == true) return;
     final next = [
       for (final t in state.openTabs)
         if (t.relativePath == event.relativePath)
@@ -2821,12 +3014,15 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
     CodingAssistSaveTabRequested event,
     Emitter<CodingAssistState> emit,
   ) async {
-    final root = state.workspaceRoot;
-    if (root == null) return;
     final tab = state.openTabs
         .where((t) => t.relativePath == event.relativePath)
         .firstOrNull;
     if (tab == null) return;
+    if (tab.imagePreview) return;
+    if (!codingIsExternalTabPath(tab.relativePath) &&
+        state.workspaceRoot == null) {
+      return;
+    }
     try {
       final file = _fileAt(tab.relativePath);
       if (file == null) {
@@ -10181,7 +10377,7 @@ $avoid$guidance
       for (final tab in state.openTabs) {
         final file = _fileAt(tab.relativePath);
         if (file == null || !await file.exists()) continue;
-        if (tab.dirty) {
+        if (tab.imagePreview || tab.dirty) {
           nextTabs.add(tab);
         } else {
           nextTabs.add(
@@ -10222,13 +10418,24 @@ $avoid$guidance
     CodingAssistReloadActiveTabFromDiskRequested event,
     Emitter<CodingAssistState> emit,
   ) async {
-    final root = state.workspaceRoot;
     final rel = state.activeTabPath?.replaceAll('\\', '/');
-    if (root == null || rel == null) return;
+    if (rel == null) return;
+    if (!codingIsExternalTabPath(rel) && state.workspaceRoot == null) return;
     try {
       final file = _fileAt(rel);
       if (file == null || !await file.exists()) {
         emit(state.copyWith(errorMessage: '再読込できません（ディスクにありません）: $rel'));
+        return;
+      }
+      final tab = _tabByPath(rel);
+      if (tab?.imagePreview == true) {
+        emit(
+          state.copyWith(
+            workspaceStatusMessage: '再読込: $rel',
+            clearError: true,
+            bumpEditorBufferEpoch: true,
+          ),
+        );
         return;
       }
       final content = await CodingTextFile.read(file);

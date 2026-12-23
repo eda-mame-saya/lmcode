@@ -363,17 +363,27 @@ final class CodingOpenTab {
     required this.relativePath,
     required this.content,
     this.dirty = false,
+    this.imagePreview = false,
   });
 
   final String relativePath;
   final String content;
   final bool dirty;
 
-  CodingOpenTab copyWith({String? relativePath, String? content, bool? dirty}) {
+  /// ツリーから開いた png / jpeg / jpg。本文編集と保存はしない。
+  final bool imagePreview;
+
+  CodingOpenTab copyWith({
+    String? relativePath,
+    String? content,
+    bool? dirty,
+    bool? imagePreview,
+  }) {
     return CodingOpenTab(
       relativePath: relativePath ?? this.relativePath,
       content: content ?? this.content,
       dirty: dirty ?? this.dirty,
+      imagePreview: imagePreview ?? this.imagePreview,
     );
   }
 }

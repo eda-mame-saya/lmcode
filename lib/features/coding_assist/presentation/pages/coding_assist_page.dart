@@ -1,3 +1,4 @@
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -40,6 +41,7 @@ import '../../domain/coding_platformio.dart';
 import '../../domain/coding_retrieve_policy.dart';
 import '../../domain/coding_screen_design_card.dart';
 import '../../domain/coding_dart_definition.dart';
+import '../../domain/coding_editor_file_kind.dart';
 import '../../domain/coding_editor_file_link.dart';
 import '../../domain/coding_editor_split.dart';
 import '../../domain/coding_file_tree.dart';
@@ -72,6 +74,7 @@ import '../widget/coding_dart_completion.dart';
 import '../widget/coding_swift_lsp.dart';
 import '../widget/coding_dart_definition_balloon.dart';
 import '../widget/coding_find_panel.dart';
+import '../widget/coding_image_preview.dart';
 import '../widget/coding_markup_preview.dart';
 import '../widget/coding_minimap.dart';
 import '../widget/coding_ram_usage_indicator.dart';
@@ -534,6 +537,10 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
   void _shortcutFind() {
     final state = context.read<CodingAssistBloc>().state;
     if (state.activeTabPath == null) return;
+    final tab = state.openTabs
+        .where((item) => item.relativePath == state.activeTabPath)
+        .firstOrNull;
+    if (tab?.imagePreview == true) return;
     final collapsed = _editorController.selection.isCollapsed;
     final query = collapsed
         ? codingAssistEditorSearchQuery(_editorController)
@@ -555,8 +562,13 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
   }
 
   void _shortcutSave() {
-    final path = context.read<CodingAssistBloc>().state.activeTabPath;
+    final state = context.read<CodingAssistBloc>().state;
+    final path = state.activeTabPath;
     if (path == null) return;
+    final tab = state.openTabs
+        .where((item) => item.relativePath == path)
+        .firstOrNull;
+    if (tab?.imagePreview == true) return;
     context.read<CodingAssistBloc>().add(CodingAssistSaveTabRequested(path));
   }
 
@@ -661,8 +673,13 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
 
   /// プログラム分析用。取り込みが空のときのフォールバック（表示中タブ）。
   CodingAttachedOpenFile? _activeEditorAttachment() {
-    final path = context.read<CodingAssistBloc>().state.activeTabPath;
+    final state = context.read<CodingAssistBloc>().state;
+    final path = state.activeTabPath;
     if (path == null) return null;
+    final tab = state.openTabs
+        .where((item) => item.relativePath == path)
+        .firstOrNull;
+    if (tab?.imagePreview == true) return null;
     return CodingAttachedOpenFile(
       relativePath: path,
       content: _editorController.text,

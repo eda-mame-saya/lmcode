@@ -68,6 +68,15 @@ final class CodingAssistRemoveWorkspaceFolderRequested
   List<Object?> get props => [rootPath];
 }
 
+/// エディタ部へドロップされたファイルを開く。フォルダと画像は対象外。
+final class CodingAssistDroppedFilesRequested extends CodingAssistEvent {
+  const CodingAssistDroppedFilesRequested(this.paths);
+  final List<String> paths;
+
+  @override
+  List<Object?> get props => [paths];
+}
+
 final class CodingAssistOpenFileRequested extends CodingAssistEvent {
   const CodingAssistOpenFileRequested(
     this.relativePath, {

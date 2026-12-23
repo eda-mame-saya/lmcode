@@ -45,6 +45,7 @@ class _EditorPane extends StatefulWidget {
 class _EditorPaneState extends State<_EditorPane> {
   /// Markdown／マークアップ時のみ有効。タブ切替でリセット。
   bool _previewMode = false;
+  bool _draggingFiles = false;
   bool _terminalCollapsed = true;
   double _terminalHeight = CodingTerminalPanel.heightDefault;
   String? _splitPath;
@@ -456,10 +457,12 @@ class _EditorPaneState extends State<_EditorPane> {
     if (selected == null || !context.mounted) return;
     final bloc = context.read<CodingAssistBloc>();
     if (selected == 'reveal') {
+      if (codingIsExternalTabPath(tab.relativePath)) return;
       bloc.add(CodingAssistRevealInTreeRequested(tab.relativePath));
       return;
     }
     if (selected == 'rename') {
+      if (codingIsExternalTabPath(tab.relativePath)) return;
       final name = await _promptCodingEntryName(
         context,
         title: 'RENAME',
@@ -483,60 +486,101 @@ class _EditorPaneState extends State<_EditorPane> {
     return LayoutBuilder(
       builder: (context, constraints) {
         // エディタ部の上端まで広げられる（従来の 55% 上限を撤廃）。
-        final maxTerminal = (constraints.maxHeight -
-                CodingTerminalPanel.editorFloorWhenMaximized)
-            .clamp(
-          CodingTerminalPanel.heightMin,
-          constraints.maxHeight,
-        );
+        final maxTerminal =
+            (constraints.maxHeight -
+                    CodingTerminalPanel.editorFloorWhenMaximized)
+                .clamp(CodingTerminalPanel.heightMin, constraints.maxHeight);
         final terminalH = _terminalHeight.clamp(
           CodingTerminalPanel.heightMin,
           maxTerminal,
         );
-        final terminalCwd = state.workspaceRoot ??
+        final terminalCwd =
+            state.workspaceRoot ??
             CodingTerminalShell.defaultWorkingDirectory();
 
-        return Column(
-          children: [
-            Expanded(
-              child: state.workspaceRoot == null
-                  ? const Center(
-                      child: Text('左の「フォルダを開く」からプロジェクトフォルダを選択'),
+        return DropTarget(
+          onDragEntered: (_) => setState(() => _draggingFiles = true),
+          onDragExited: (_) => setState(() => _draggingFiles = false),
+          onDragDone: (details) {
+            setState(() => _draggingFiles = false);
+            final paths = [
+              for (final file in details.files)
+                if (file.path.trim().isNotEmpty) file.path,
+            ];
+            if (paths.isEmpty) return;
+            context.read<CodingAssistBloc>().add(
+              CodingAssistDroppedFilesRequested(paths),
+            );
+          },
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              border: _draggingFiles
+                  ? Border.all(
+                      color: Theme.of(context).colorScheme.primary,
+                      width: 2,
                     )
-                  : _buildEditorBody(context),
+                  : null,
             ),
-            CodingTerminalPanel(
-              workingDirectory: terminalCwd,
-              flutterWorkspace:
-                  state.index?.kind == CodingWorkspaceKind.flutter,
-              platformioWorkspace:
-                  state.index?.kind == CodingWorkspaceKind.platformio,
-              platformioTargets: widget.clangdLsp.project?.envs ?? const [],
-              platformioEnv: widget.clangdLsp.env,
-              onPlatformioEnvChanged: widget.clangdLsp.selectEnv,
-              onPlatformioReload: widget.clangdLsp.reloadIni,
-              collapsed: _terminalCollapsed,
-              height: terminalH,
-              onToggleCollapsed: () =>
-                  setState(() => _terminalCollapsed = !_terminalCollapsed),
-              onHeightDrag: (delta) {
-                setState(() {
-                  _terminalHeight = (_terminalHeight + delta).clamp(
-                    CodingTerminalPanel.heightMin,
-                    maxTerminal,
-                  );
-                });
-              },
+            child: Column(
+              children: [
+                Expanded(
+                  child: state.workspaceRoot == null && state.openTabs.isEmpty
+                      ? const Center(child: Text('左の「フォルダを開く」からプロジェクトフォルダを選択'))
+                      : _buildEditorBody(context),
+                ),
+                CodingTerminalPanel(
+                  workingDirectory: terminalCwd,
+                  flutterWorkspace:
+                      state.index?.kind == CodingWorkspaceKind.flutter,
+                  platformioWorkspace:
+                      state.index?.kind == CodingWorkspaceKind.platformio,
+                  platformioTargets: widget.clangdLsp.project?.envs ?? const [],
+                  platformioEnv: widget.clangdLsp.env,
+                  onPlatformioEnvChanged: widget.clangdLsp.selectEnv,
+                  onPlatformioReload: widget.clangdLsp.reloadIni,
+                  collapsed: _terminalCollapsed,
+                  height: terminalH,
+                  onToggleCollapsed: () =>
+                      setState(() => _terminalCollapsed = !_terminalCollapsed),
+                  onHeightDrag: (delta) {
+                    setState(() {
+                      _terminalHeight = (_terminalHeight + delta).clamp(
+                        CodingTerminalPanel.heightMin,
+                        maxTerminal,
+                      );
+                    });
+                  },
+                ),
+              ],
             ),
-          ],
+          ),
         );
       },
     );
   }
 
+  CodingOpenTab? _tabFor(String? path) {
+    if (path == null) return null;
+    return state.openTabs.where((tab) => tab.relativePath == path).firstOrNull;
+  }
+
+  bool _isImageTab(String? path) => _tabFor(path)?.imagePreview == true;
+
+  String? _absolutePathFor(String path) {
+    return codingEditorAbsolutePath(
+      tabPath: path,
+      folders: state.workspaceFolders,
+      workspaceRoot: state.workspaceRoot,
+    );
+  }
+
   Widget _buildEditorBody(BuildContext context) {
     if (state.openTabs.isEmpty) {
-      return const Center(child: Text('左のファイル一覧からファイルを開く'));
+      return Center(
+        child: Text(
+          state.workspaceRoot == null ? 'ファイルをドロップして開く' : '左のファイル一覧からファイルを開く',
+        ),
+      );
     }
     final dark = Theme.of(context).brightness == Brightness.dark;
     final colors = AppColors.of(context);
@@ -551,9 +595,11 @@ class _EditorPaneState extends State<_EditorPane> {
       state.activeTabPath,
       workspaceKind: workspaceKind,
     );
-    final showPreviewToggle = previewKind != null;
-    final inPreview = _previewMode && previewKind != null;
-    final novelTxt = workspaceKind == CodingWorkspaceKind.novel &&
+    final imageTab = _isImageTab(state.activeTabPath);
+    final showPreviewToggle = previewKind != null && !imageTab;
+    final inPreview = _previewMode && previewKind != null && !imageTab;
+    final novelTxt =
+        workspaceKind == CodingWorkspaceKind.novel &&
         state.activeTabPath != null &&
         p.extension(state.activeTabPath!).toLowerCase() == '.txt';
 
@@ -642,7 +688,7 @@ class _EditorPaneState extends State<_EditorPane> {
                 ),
               IconButton(
                 tooltip: '今開いているファイルをAgentに取り込み',
-                onPressed: state.activeTabPath == null
+                onPressed: state.activeTabPath == null || imageTab
                     ? null
                     : () => _attachOpenFilesToPrompt(context, activeOnly: true),
                 icon: const Icon(Icons.description_outlined, size: 20),
@@ -669,7 +715,7 @@ class _EditorPaneState extends State<_EditorPane> {
               ),
               IconButton(
                 tooltip: '保存',
-                onPressed: state.activeTabPath == null
+                onPressed: state.activeTabPath == null || imageTab
                     ? null
                     : () => context.read<CodingAssistBloc>().add(
                         CodingAssistSaveTabRequested(state.activeTabPath!),
@@ -719,8 +765,7 @@ class _EditorPaneState extends State<_EditorPane> {
     final path = state.activeTabPath?.replaceAll('\\', '/');
     if (path == null) return null;
     for (final patch in state.pendingPatches) {
-      if (patch.isStaged &&
-          patch.relativePath.replaceAll('\\', '/') == path) {
+      if (patch.isStaged && patch.relativePath.replaceAll('\\', '/') == path) {
         return patch;
       }
     }
@@ -752,8 +797,16 @@ class _EditorPaneState extends State<_EditorPane> {
     final leftPath = _displayLeftPath;
     final leftController = _optionalLeftController;
     final stagedLeft = _stagedPatchForInlineDiff(leftPath);
+    final leftImagePath = leftPath == null ? null : _absolutePathFor(leftPath);
     final left = leftPath == null || leftController == null
         ? const Center(child: Text('左に表示するファイルがありません'))
+        : _isImageTab(leftPath)
+        ? (leftImagePath == null
+              ? const Center(child: Text('画像を表示できません'))
+              : CodingImagePreviewPane(
+                  absolutePath: leftImagePath,
+                  cacheEpoch: state.editorBufferEpoch,
+                ))
         : stagedLeft != null
         ? _StagedInlineDiffView(
             key: ValueKey('staged-diff-${stagedLeft.id}'),
@@ -832,6 +885,16 @@ class _EditorPaneState extends State<_EditorPane> {
     CodeFindController rightFind,
     bool dark,
   ) {
+    if (_isImageTab(split)) {
+      final absolute = _absolutePathFor(split);
+      if (absolute == null) {
+        return const Center(child: Text('画像を表示できません'));
+      }
+      return CodingImagePreviewPane(
+        absolutePath: absolute,
+        cacheEpoch: state.editorBufferEpoch,
+      );
+    }
     return _editorHost(
       key: const ValueKey('coding-editor-split'),
       path: split,
@@ -861,7 +924,8 @@ class _EditorPaneState extends State<_EditorPane> {
     required bool minimapCollapsed,
     required VoidCallback onToggleMinimap,
   }) {
-    final novelMode = state.index?.kind == CodingWorkspaceKind.novel &&
+    final novelMode =
+        state.index?.kind == CodingWorkspaceKind.novel &&
         path != null &&
         p.extension(path).toLowerCase() == '.txt';
     return _CodeEditorHost(
@@ -917,10 +981,7 @@ class _EditorPaneState extends State<_EditorPane> {
       builder: (ctx) => _NovelRubyInsertDialog(initialBase: selected),
     );
     if (result == null || !context.mounted) return;
-    final snippet = CodingNovelRuby.wrap(
-      base: result.base,
-      ruby: result.ruby,
-    );
+    final snippet = CodingNovelRuby.wrap(base: result.base, ruby: result.ruby);
     editor.replaceSelection(snippet);
     onChanged(path, editor.text);
   }
@@ -932,7 +993,7 @@ class _EditorPaneState extends State<_EditorPane> {
     final activePath = state.activeTabPath;
     final files = <CodingAttachedOpenFile>[];
     if (activeOnly) {
-      if (activePath == null) return;
+      if (activePath == null || _isImageTab(activePath)) return;
       files.add(
         CodingAttachedOpenFile(
           relativePath: activePath,
@@ -941,6 +1002,7 @@ class _EditorPaneState extends State<_EditorPane> {
       );
     } else {
       for (final tab in state.openTabs) {
+        if (tab.imagePreview) continue;
         final content = tab.relativePath == activePath
             ? controller.text
             : tab.relativePath == splitPath
@@ -987,10 +1049,9 @@ class _NovelRubyInsertDialogState extends State<_NovelRubyInsertDialog> {
   }
 
   void _submit() {
-    Navigator.of(context).pop((
-      base: _base.text.trim(),
-      ruby: _ruby.text.trim(),
-    ));
+    Navigator.of(
+      context,
+    ).pop((base: _base.text.trim(), ruby: _ruby.text.trim()));
   }
 
   @override
@@ -1212,9 +1273,8 @@ class _CodeEditorHostState extends State<_CodeEditorHost> {
 
     final spec = await showDialog<CodingWidgetWrapSpec>(
       context: context,
-      builder: (_) => _WrapWidgetDialog(
-        preview: text.substring(range.start, range.end),
-      ),
+      builder: (_) =>
+          _WrapWidgetDialog(preview: text.substring(range.start, range.end)),
     );
     if (spec == null || !mounted) return;
     // ダイアログ表示中に本文が変わっていたら中止（範囲がずれるため）。
@@ -1248,10 +1308,7 @@ class _CodeEditorHostState extends State<_CodeEditorHost> {
       baseIndent: CodingWidgetWrapper.lineIndentAt(text, range.start),
       unit: ' ' * (indentSize == 2 ? 2 : 4),
     );
-    controller.replaceSelection(
-      wrapped,
-      selectionOf(range.start, range.end),
-    );
+    controller.replaceSelection(wrapped, selectionOf(range.start, range.end));
     widget.onChanged(controller.text);
   }
 
@@ -1684,8 +1741,9 @@ class _CodeEditorHostState extends State<_CodeEditorHost> {
                   ),
                   indicatorBuilder:
                       (context, editingController, chunkController, notifier) {
-                        final gutterBg =
-                            AppColors.of(context).editorGutterBackground;
+                        final gutterBg = AppColors.of(
+                          context,
+                        ).editorGutterBackground;
                         return ColoredBox(
                           color: gutterBg,
                           child: Row(
@@ -1772,10 +1830,7 @@ class _InactiveAutocompletePrompts implements CodeAutocompletePromptsBuilder {
 /// 小説モードの改行字下げ。re_editor 既定の `_CompoDoNothingCallbackAction` と同様、
 /// IME 変換中は Enter を消費せずプラットフォーム（IME 確定）へ渡す。
 class _NovelNewLineAction extends CallbackAction<CodeShortcutNewLineIntent> {
-  _NovelNewLineAction({
-    required this.controller,
-    required super.onInvoke,
-  });
+  _NovelNewLineAction({required this.controller, required super.onInvoke});
 
   final CodeLineEditingController controller;
 
@@ -1800,8 +1855,8 @@ class _StagedPatchReviewBanner extends StatelessWidget {
             afterContent: after,
           ).length
         : 0;
-    final range = patch.stagedHighlightStart != null &&
-            patch.stagedHighlightEnd != null
+    final range =
+        patch.stagedHighlightStart != null && patch.stagedHighlightEnd != null
         ? '（${patch.stagedHighlightStart}-${patch.stagedHighlightEnd} 行）'
         : '';
     final multi = hunkCount > 1;
@@ -2031,10 +2086,7 @@ class _StagedInlineDiffViewState extends State<_StagedInlineDiffView> {
               ),
             ),
           ),
-          _StagedHunkActions(
-            patchId: widget.patch.id,
-            hunkIndex: hunk.index,
-          ),
+          _StagedHunkActions(patchId: widget.patch.id, hunkIndex: hunk.index),
           const SizedBox(width: 8),
         ],
       ),

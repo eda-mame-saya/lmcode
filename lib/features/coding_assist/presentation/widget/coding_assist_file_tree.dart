@@ -525,7 +525,9 @@ class _LeftMenuPaneState extends State<_LeftMenuPane> {
     _runSearch();
   }
 
-  List<CodingFileTreeNode> _multiRootNodes(List<CodingWorkspaceFolder> folders) {
+  List<CodingFileTreeNode> _multiRootNodes(
+    List<CodingWorkspaceFolder> folders,
+  ) {
     final files = <String>[];
     final dirs = <String>[];
     final unread = <String>[];
@@ -990,7 +992,9 @@ class _LeftMenuPaneState extends State<_LeftMenuPane> {
                     IconButton(
                       tooltip: '実装マップ生成/更新',
                       onPressed: () async {
-                        final mode = await showCodingAgentMapModeDialog(context);
+                        final mode = await showCodingAgentMapModeDialog(
+                          context,
+                        );
                         if (mode == null || !context.mounted) return;
                         context.read<CodingAssistBloc>().add(
                           CodingAssistGenerateAgentMapRequested(mode: mode),
@@ -1710,7 +1714,10 @@ class _FileTreeNodeTile extends StatelessWidget {
               child: InkWell(
                 onTap: () async {
                   onSelect(node.relativePath, isDirectory: false);
-                  if (!node.isReadable) {
+                  final previewImage = codingIsPreviewImagePath(
+                    node.relativePath,
+                  );
+                  if (!node.isReadable && !previewImage) {
                     final open = await _confirmOpenUnreadableAsText(
                       context,
                       fileName: node.name,
@@ -1734,10 +1741,15 @@ class _FileTreeNodeTile extends StatelessWidget {
                           height: 1,
                           color: selected
                               ? scheme.primary
-                              : (node.isReadable
+                              : (node.isReadable ||
+                                        codingIsPreviewImagePath(
+                                          node.relativePath,
+                                        )
                                     ? null
                                     : scheme.onSurface.withValues(alpha: 0.4)),
-                          fontStyle: node.isReadable
+                          fontStyle:
+                              node.isReadable ||
+                                  codingIsPreviewImagePath(node.relativePath)
                               ? null
                               : FontStyle.italic,
                         ),
