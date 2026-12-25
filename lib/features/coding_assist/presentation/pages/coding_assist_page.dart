@@ -1,3 +1,5 @@
+import 'dart:io' as io;
+
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -45,6 +47,7 @@ import '../../domain/coding_editor_file_kind.dart';
 import '../../domain/coding_editor_file_link.dart';
 import '../../domain/coding_editor_split.dart';
 import '../../domain/coding_file_tree.dart';
+import '../../domain/coding_flow_file.dart';
 import '../../domain/coding_folder_expansion.dart';
 import '../../domain/coding_user_history_view.dart';
 import '../../domain/coding_git.dart';
@@ -83,6 +86,8 @@ import '../widget/coding_syntax.dart';
 import '../widget/coding_flutter_create_dialog.dart';
 import '../widget/coding_terminal_panel.dart';
 import '../widget/coding_user_prompt_preview.dart';
+import '../widget/flow/coding_flow_editor_pane.dart';
+import '../widget/flow/coding_flow_session_store.dart';
 
 part '../widget/coding_assist_agent_flow_dialog.dart';
 part '../widget/coding_assist_chat_pane.dart';
@@ -121,7 +126,11 @@ bool _sameEditorTabPaths(List<CodingOpenTab> a, List<CodingOpenTab> b) {
   if (identical(a, b)) return true;
   if (a.length != b.length) return false;
   for (var i = 0; i < a.length; i++) {
-    if (a[i].relativePath != b[i].relativePath) return false;
+    if (a[i].relativePath != b[i].relativePath ||
+        a[i].imagePreview != b[i].imagePreview ||
+        a[i].flowDiagram != b[i].flowDiagram) {
+      return false;
+    }
   }
   return true;
 }
@@ -299,8 +308,13 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
   }
 
   void _alignIndent() {
-    final path = context.read<CodingAssistBloc>().state.activeTabPath;
+    final state = context.read<CodingAssistBloc>().state;
+    final path = state.activeTabPath;
     if (path == null) return;
+    final tab = state.openTabs
+        .where((item) => item.relativePath == path)
+        .firstOrNull;
+    if (tab?.imagePreview == true || tab?.flowDiagram == true) return;
     _alignIndentOf(path, _editorController);
   }
 
@@ -540,7 +554,7 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
     final tab = state.openTabs
         .where((item) => item.relativePath == state.activeTabPath)
         .firstOrNull;
-    if (tab?.imagePreview == true) return;
+    if (tab?.imagePreview == true || tab?.flowDiagram == true) return;
     final collapsed = _editorController.selection.isCollapsed;
     final query = collapsed
         ? codingAssistEditorSearchQuery(_editorController)
@@ -569,6 +583,10 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
         .where((item) => item.relativePath == path)
         .firstOrNull;
     if (tab?.imagePreview == true) return;
+    if (tab?.flowDiagram == true &&
+        _editorPaneKey.currentState?.isFlowLoadError(path) == true) {
+      return;
+    }
     context.read<CodingAssistBloc>().add(CodingAssistSaveTabRequested(path));
   }
 
@@ -679,7 +697,7 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
     final tab = state.openTabs
         .where((item) => item.relativePath == path)
         .firstOrNull;
-    if (tab?.imagePreview == true) return null;
+    if (tab?.imagePreview == true || tab?.flowDiagram == true) return null;
     return CodingAttachedOpenFile(
       relativePath: path,
       content: _editorController.text,
@@ -696,11 +714,16 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
     final state = bloc.state;
     final active = state.activeTabPath?.replaceAll('\\', '/');
     final proposed = patch.relativePath.replaceAll('\\', '/');
-    if (active == null) {
+    final activeTab = state.openTabs
+        .where((item) => item.relativePath == state.activeTabPath)
+        .firstOrNull;
+    if (active == null ||
+        activeTab?.imagePreview == true ||
+        activeTab?.flowDiagram == true) {
       await showBrandConfirmDialog(
         context: context,
         title: '選択範囲を置換',
-        message: '置換先のファイルをタブで開いて、範囲を選択してから押してください',
+        message: '置換先のテキストファイルをタブで開いて、範囲を選択してから押してください',
         cancelLabel: '閉じる',
         confirmLabel: 'OK',
       );
@@ -764,12 +787,17 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
       );
       return;
     }
-    if (active == null) {
+    final activeTab = state.openTabs
+        .where((item) => item.relativePath == state.activeTabPath)
+        .firstOrNull;
+    if (active == null ||
+        activeTab?.imagePreview == true ||
+        activeTab?.flowDiagram == true) {
       await showBrandConfirmDialog(
         context: context,
         title: '提案行に挿入',
         message:
-            '挿入先のファイルをタブで開いてから押してください'
+            '挿入先のテキストファイルをタブで開いてから押してください'
             '（提案: ${patch.relativePath} の $suggestedLine 行目）',
         cancelLabel: '閉じる',
         confirmLabel: 'OK',
@@ -913,11 +941,19 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
   void _syncEditor(CodingAssistState state) {
     final pushContent = state.editorBufferEpoch != _boundEditorBufferEpoch;
     _boundEditorBufferEpoch = state.editorBufferEpoch;
+    final activeTab = state.openTabs
+        .where((item) => item.relativePath == state.activeTabPath)
+        .firstOrNull;
+    final activeTextPath =
+        activeTab == null || activeTab.imagePreview || activeTab.flowDiagram
+        ? null
+        : state.activeTabPath;
     _tabs.sync(
-      activePath: state.activeTabPath,
+      activePath: activeTextPath,
       tabs: [
         for (final tab in state.openTabs)
-          (path: tab.relativePath, content: tab.content),
+          if (!tab.imagePreview && !tab.flowDiagram)
+            (path: tab.relativePath, content: tab.content),
       ],
       replaceText: _replaceEditorText,
       pushContent: pushContent,
@@ -1181,7 +1217,11 @@ class _CodingAssistViewState extends State<_CodingAssistView> {
                                                     item.relativePath == path,
                                               )
                                               .firstOrNull;
-                                          if (tab == null) return null;
+                                          if (tab == null ||
+                                              tab.imagePreview ||
+                                              tab.flowDiagram) {
+                                            return null;
+                                          }
                                           return _tabs.controllerFor(
                                             path,
                                             tab.content,

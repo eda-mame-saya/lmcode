@@ -55,6 +55,7 @@ class _EditorPaneState extends State<_EditorPane> {
   CodeLineEditingController? _rightController;
   CodeFindController? _rightFind;
   final List<CodeFindController> _retiredRightFinds = [];
+  final CodingFlowSessionStore _flowSessions = CodingFlowSessionStore();
 
   /// 今フレームで CodeEditor に渡しているコントローラ。
   /// 分割で左右を入れ替えるフレームは両方 null にし、破棄後の次フレームで付ける。
@@ -97,11 +98,13 @@ class _EditorPaneState extends State<_EditorPane> {
   void initState() {
     super.initState();
     _shownLeftController = widget.controller;
+    _flowSessions.syncOpenTabs(widget.state.openTabs);
   }
 
   @override
   void didUpdateWidget(covariant _EditorPane oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _flowSessions.syncOpenTabs(widget.state.openTabs);
     final path = widget.state.activeTabPath;
     final oldPath = oldWidget.state.activeTabPath;
     if (path != oldPath) {
@@ -186,6 +189,7 @@ class _EditorPaneState extends State<_EditorPane> {
 
   @override
   void dispose() {
+    _flowSessions.dispose();
     _disposeRightFind(_rightFind);
     _disposeRightFind(_holdFind);
     for (final find in _retiredRightFinds) {
@@ -195,8 +199,10 @@ class _EditorPaneState extends State<_EditorPane> {
     super.dispose();
   }
 
+  /// 分割対象になり得るタブパス（フロー図は右ビューに出さない）。
   List<String> get _openPaths => [
-    for (final tab in state.openTabs) tab.relativePath,
+    for (final tab in state.openTabs)
+      if (!tab.flowDiagram) tab.relativePath,
   ];
 
   /// 左右が別ファイルのときだけ右ペインを出す。
@@ -234,6 +240,7 @@ class _EditorPaneState extends State<_EditorPane> {
   CodeLineEditingController? get _optionalLeftController {
     final path = _displayLeftPath;
     if (path == null) return null;
+    if (_isImageTab(path) || _isFlowTab(path)) return null;
     if (path == state.activeTabPath) return widget.controller;
     return widget.controllerFor(path);
   }
@@ -384,7 +391,7 @@ class _EditorPaneState extends State<_EditorPane> {
       _selectionOnRight = false;
     }
     final active = _displayLeftPath ?? state.activeTabPath;
-    if (active == null || state.openTabs.length < 2) return;
+    if (active == null || _isFlowTab(active) || _openPaths.length < 2) return;
     final next = CodingEditorSplit.moveToRight(
       current: active,
       rightPaths: _rightPaths,
@@ -566,6 +573,11 @@ class _EditorPaneState extends State<_EditorPane> {
 
   bool _isImageTab(String? path) => _tabFor(path)?.imagePreview == true;
 
+  bool _isFlowTab(String? path) => _tabFor(path)?.flowDiagram == true;
+
+  /// アクティブなフロー図タブが破損しており保存不可か。
+  bool isFlowLoadError(String? path) => _flowSessions.hasLoadError(path);
+
   String? _absolutePathFor(String path) {
     return codingEditorAbsolutePath(
       tabPath: path,
@@ -596,12 +608,20 @@ class _EditorPaneState extends State<_EditorPane> {
       workspaceKind: workspaceKind,
     );
     final imageTab = _isImageTab(state.activeTabPath);
-    final showPreviewToggle = previewKind != null && !imageTab;
-    final inPreview = _previewMode && previewKind != null && !imageTab;
+    final flowTab = _isFlowTab(state.activeTabPath);
+    final flowError =
+        flowTab && _flowSessions.hasLoadError(state.activeTabPath);
+    final showPreviewToggle = previewKind != null && !imageTab && !flowTab;
+    final inPreview =
+        _previewMode && previewKind != null && !imageTab && !flowTab;
     final novelTxt =
+        !flowTab &&
         workspaceKind == CodingWorkspaceKind.novel &&
         state.activeTabPath != null &&
         p.extension(state.activeTabPath!).toLowerCase() == '.txt';
+    final hasAttachableTabs = state.openTabs.any(
+      (t) => !t.imagePreview && !t.flowDiagram,
+    );
 
     return Column(
       children: [
@@ -624,9 +644,27 @@ class _EditorPaneState extends State<_EditorPane> {
                             tab,
                           ),
                           child: InputChip(
-                            label: Text(
-                              p.basename(tab.relativePath),
-                              style: const TextStyle(fontSize: 12),
+                            label: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  p.basename(tab.relativePath),
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                                if (tab.dirty) ...[
+                                  const SizedBox(width: 5),
+                                  Container(
+                                    width: 7,
+                                    height: 7,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.primary,
+                                    ),
+                                  ),
+                                ],
+                              ],
                             ),
                             selected: _selectionOnRight
                                 ? tab.relativePath == splitPath
@@ -686,23 +724,28 @@ class _EditorPaneState extends State<_EditorPane> {
                   icon: const Icon(Icons.translate_outlined, size: 20),
                   visualDensity: VisualDensity.compact,
                 ),
-              IconButton(
-                tooltip: '今開いているファイルをAgentに取り込み',
-                onPressed: state.activeTabPath == null || imageTab
-                    ? null
-                    : () => _attachOpenFilesToPrompt(context, activeOnly: true),
-                icon: const Icon(Icons.description_outlined, size: 20),
-                visualDensity: VisualDensity.compact,
-              ),
-              IconButton(
-                tooltip: '開いているすべてのファイルをAgentに取り込み',
-                onPressed: state.openTabs.isEmpty
-                    ? null
-                    : () =>
-                          _attachOpenFilesToPrompt(context, activeOnly: false),
-                icon: const Icon(Icons.library_books_outlined, size: 20),
-                visualDensity: VisualDensity.compact,
-              ),
+              if (!flowTab) ...[
+                IconButton(
+                  tooltip: '今開いているファイルをAgentに取り込み',
+                  onPressed: state.activeTabPath == null || imageTab
+                      ? null
+                      : () =>
+                            _attachOpenFilesToPrompt(context, activeOnly: true),
+                  icon: const Icon(Icons.description_outlined, size: 20),
+                  visualDensity: VisualDensity.compact,
+                ),
+                IconButton(
+                  tooltip: '開いているすべてのファイルをAgentに取り込み',
+                  onPressed: !hasAttachableTabs
+                      ? null
+                      : () => _attachOpenFilesToPrompt(
+                          context,
+                          activeOnly: false,
+                        ),
+                  icon: const Icon(Icons.library_books_outlined, size: 20),
+                  visualDensity: VisualDensity.compact,
+                ),
+              ],
               IconButton(
                 tooltip: 'ディスクから再読込（このタブのみ・未保存は破棄）',
                 onPressed: state.activeTabPath == null
@@ -715,7 +758,7 @@ class _EditorPaneState extends State<_EditorPane> {
               ),
               IconButton(
                 tooltip: '保存',
-                onPressed: state.activeTabPath == null || imageTab
+                onPressed: state.activeTabPath == null || imageTab || flowError
                     ? null
                     : () => context.read<CodingAssistBloc>().add(
                         CodingAssistSaveTabRequested(state.activeTabPath!),
@@ -723,7 +766,7 @@ class _EditorPaneState extends State<_EditorPane> {
                 icon: const Icon(Icons.save_outlined, size: 20),
                 visualDensity: VisualDensity.compact,
               ),
-              if (state.openTabs.length >= 2)
+              if (!flowTab && _openPaths.length >= 2)
                 IconButton(
                   tooltip: _selectionOnRight
                       ? '選択中のファイルを左側に戻す'
@@ -795,10 +838,11 @@ class _EditorPaneState extends State<_EditorPane> {
     required CodeHighlightTheme? highlight,
   }) {
     final leftPath = _displayLeftPath;
+    final leftTab = _tabFor(leftPath);
     final leftController = _optionalLeftController;
     final stagedLeft = _stagedPatchForInlineDiff(leftPath);
     final leftImagePath = leftPath == null ? null : _absolutePathFor(leftPath);
-    final left = leftPath == null || leftController == null
+    final left = leftPath == null
         ? const Center(child: Text('左に表示するファイルがありません'))
         : _isImageTab(leftPath)
         ? (leftImagePath == null
@@ -807,6 +851,16 @@ class _EditorPaneState extends State<_EditorPane> {
                   absolutePath: leftImagePath,
                   cacheEpoch: state.editorBufferEpoch,
                 ))
+        : leftTab != null && leftTab.flowDiagram
+        ? CodingFlowEditorPane(
+            key: ValueKey('flow-editor-$leftPath'),
+            session: _flowSessions.sessionFor(leftTab),
+            fontSize: state.uiFontSizes.editor,
+            onContentChanged: (value) => onChanged(leftPath, value),
+            onSaveRequested: onSave,
+          )
+        : leftController == null
+        ? const Center(child: Text('左に表示するファイルがありません'))
         : stagedLeft != null
         ? _StagedInlineDiffView(
             key: ValueKey('staged-diff-${stagedLeft.id}'),
@@ -834,7 +888,11 @@ class _EditorPaneState extends State<_EditorPane> {
     final split = splitPath;
     final rightEditor = _rightController;
     final rightFind = _rightFind;
-    final showRight = split != null && rightEditor != null && rightFind != null;
+    final showRight =
+        !_isFlowTab(leftPath) &&
+        split != null &&
+        rightEditor != null &&
+        rightFind != null;
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
@@ -993,7 +1051,11 @@ class _EditorPaneState extends State<_EditorPane> {
     final activePath = state.activeTabPath;
     final files = <CodingAttachedOpenFile>[];
     if (activeOnly) {
-      if (activePath == null || _isImageTab(activePath)) return;
+      if (activePath == null ||
+          _isImageTab(activePath) ||
+          _isFlowTab(activePath)) {
+        return;
+      }
       files.add(
         CodingAttachedOpenFile(
           relativePath: activePath,
@@ -1002,7 +1064,7 @@ class _EditorPaneState extends State<_EditorPane> {
       );
     } else {
       for (final tab in state.openTabs) {
-        if (tab.imagePreview) continue;
+        if (tab.imagePreview || tab.flowDiagram) continue;
         final content = tab.relativePath == activePath
             ? controller.text
             : tab.relativePath == splitPath

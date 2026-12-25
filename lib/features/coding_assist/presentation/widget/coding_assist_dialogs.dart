@@ -26,6 +26,10 @@ const List<({String keys, String description})> codingAssistShortcutHelp = [
     description: 'フォルダ内文言検索（選択、またはキャレット下の識別子／記号列で検索まで実行）',
   ),
   (keys: '⌘B または Ctrl+B', description: '左メニューを折りたたみ／展開'),
+  (
+    keys: '⌘Z ／ ⌘⇧Z（Ctrl+Z ／ Ctrl+⇧Z・Ctrl+Y）',
+    description: '元に戻す／やり直し（フロー図タブでも最大 100 手まで利用可）',
+  ),
 ];
 
 const List<({String keys, String description})> codingAssistAgentShortcutHelp = [

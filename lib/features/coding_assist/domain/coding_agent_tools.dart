@@ -8,6 +8,7 @@ import 'coding_custom_prompt_id.dart';
 import 'coding_custom_prompts.dart';
 import 'coding_error_log_organize.dart';
 import 'coding_fence_parser.dart';
+import 'coding_flow_file.dart';
 import 'coding_generation_repeat.dart';
 import 'coding_path_resolver.dart';
 import 'coding_prompt_action.dart';
@@ -1090,6 +1091,9 @@ final class CodingAgentTools {
       if (raw.isEmpty) return 'path が空です';
       final norm = normalizePathInput(raw);
       if (norm.isEmpty) return 'path が空です';
+      if (CodingFlowFile.isFlowPath(norm)) {
+        return CodingFlowFile.agentUnsupportedMessage;
+      }
       final supplied = suppliedKey(raw);
       if (supplied != null) return codingAttachedFileReadRefused(supplied);
 
@@ -1100,6 +1104,9 @@ final class CodingAgentTools {
         if (soft != null) {
           rel = soft;
         }
+      }
+      if (CodingFlowFile.isFlowPath(rel)) {
+        return CodingFlowFile.agentUnsupportedMessage;
       }
 
       final abs = resolve(rel);

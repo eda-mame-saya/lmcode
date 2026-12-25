@@ -606,7 +606,8 @@ final class CodingAssistState extends Equatable {
     recentWorkspaces,
     workspaceFolders.map(
       (f) =>
-          '${f.rootPath}|${f.label}|${f.kind.name}|${f.gitBranch}|${f.index.relativeFiles.length}',
+          '${f.rootPath}|${f.label}|${f.kind.name}|${f.gitBranch}|'
+          '${f.index.relativeFiles.length}|${f.index.relativeUnreadableFiles.length}',
     ),
     _folderExpansionProp(folderExpansion),
     threadSummaries.map((s) => '${s.id}:${s.updatedAt.toIso8601String()}'),
@@ -620,7 +621,8 @@ final class CodingAssistState extends Equatable {
     index?.relativeSkippedDirectories.length,
     openTabs.map(
       (t) =>
-          '${t.relativePath}:${t.dirty}:${t.content.length}:${t.content.hashCode}',
+          '${t.relativePath}:${t.dirty}:${t.imagePreview}:${t.flowDiagram}:'
+          '${t.reloadEpoch}:${t.content.length}:${t.content.hashCode}',
     ),
     activeTabPath,
     editorBufferEpoch,

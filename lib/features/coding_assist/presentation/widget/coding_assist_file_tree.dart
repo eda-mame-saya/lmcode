@@ -46,6 +46,8 @@ Future<String?> _promptCodingEntryName(
   String hint = '',
   String initialValue = '',
   String confirmLabel = '作成',
+  String? suffixText,
+  String? Function(String value)? validator,
 }) async {
   final result = await showGeneralDialog<String>(
     context: context,
@@ -60,6 +62,8 @@ Future<String?> _promptCodingEntryName(
         hint: hint,
         initialValue: initialValue,
         confirmLabel: confirmLabel,
+        suffixText: suffixText,
+        validator: validator,
       );
     },
   );
@@ -76,12 +80,16 @@ class _CodingEntryNameDialog extends StatefulWidget {
     required this.hint,
     this.initialValue = '',
     this.confirmLabel = '作成',
+    this.suffixText,
+    this.validator,
   });
 
   final String title;
   final String hint;
   final String initialValue;
   final String confirmLabel;
+  final String? suffixText;
+  final String? Function(String value)? validator;
 
   @override
   State<_CodingEntryNameDialog> createState() => _CodingEntryNameDialogState();
@@ -89,6 +97,7 @@ class _CodingEntryNameDialog extends StatefulWidget {
 
 class _CodingEntryNameDialogState extends State<_CodingEntryNameDialog> {
   late final TextEditingController _controller;
+  String? _errorText;
 
   @override
   void initState() {
@@ -109,7 +118,16 @@ class _CodingEntryNameDialogState extends State<_CodingEntryNameDialog> {
   }
 
   void _submit() {
-    Navigator.of(context, rootNavigator: true).pop(_controller.text.trim());
+    final value = _controller.text.trim();
+    final validate = widget.validator;
+    if (validate != null) {
+      final error = validate(value);
+      if (error != null) {
+        setState(() => _errorText = error);
+        return;
+      }
+    }
+    Navigator.of(context, rootNavigator: true).pop(value);
   }
 
   @override
@@ -117,15 +135,25 @@ class _CodingEntryNameDialogState extends State<_CodingEntryNameDialog> {
     return Center(
       child: AlertDialog(
         title: Text(widget.title),
-        content: TextField(
-          controller: _controller,
-          autofocus: true,
-          decoration: InputDecoration(
-            hintText: widget.hint,
-            border: const OutlineInputBorder(),
-            isDense: true,
+        content: SizedBox(
+          width: 360,
+          child: TextField(
+            controller: _controller,
+            autofocus: true,
+            onChanged: (_) {
+              if (_errorText != null) {
+                setState(() => _errorText = null);
+              }
+            },
+            decoration: InputDecoration(
+              hintText: widget.hint,
+              suffixText: widget.suffixText,
+              errorText: _errorText,
+              border: const OutlineInputBorder(),
+              isDense: true,
+            ),
+            onSubmitted: (_) => _submit(),
           ),
-          onSubmitted: (_) => _submit(),
         ),
         actions: [
           TextButton(
@@ -477,6 +505,74 @@ class _LeftMenuPaneState extends State<_LeftMenuPane> {
     }
     bloc.add(
       CodingAssistCreateFileRequested(
+        parentRelativeDir: target.parentRelativeDir,
+        name: target.name,
+      ),
+    );
+  }
+
+  Future<void> _createFlowFile() async {
+    setState(() => _folderExpanded = true);
+    final bloc = context.read<CodingAssistBloc>();
+    final state = widget.state;
+    final activeTabPath = state.activeTabPath;
+    final selectedPath = _selectedPath;
+    final selectedIsDirectory = _selectedIsDirectory;
+
+    ({String parentRelativeDir, String name})? resolveFlowTarget(String raw) {
+      final withExt = CodingFlowFile.ensureExtension(raw);
+      if (withExt.isEmpty) return null;
+      final target = codingAssistResolveCreateTarget(
+        entryName: withExt,
+        selectedPath: selectedPath,
+        selectedIsDirectory: selectedIsDirectory,
+        activeTabPath: activeTabPath,
+      );
+      if (target == null) return null;
+      if (!CodingFlowFile.isFlowPath(target.name)) return null;
+      if (target.name.contains('\u0000') ||
+          target.name == '.' ||
+          target.name == '..') {
+        return null;
+      }
+      return target;
+    }
+
+    final rawName = await _promptCodingEntryName(
+      context,
+      title: '新規フロー図',
+      hint: 'flow_name または docs/flow_name',
+      suffixText: CodingFlowFile.extension,
+      validator: (input) {
+        if (input.trim().isEmpty) {
+          return 'ファイル名を入力してください';
+        }
+        final target = resolveFlowTarget(input);
+        if (target == null) {
+          return 'パスが不正です。ファイル名、またはワークスペース相対パスを入力してください';
+        }
+        final rel = target.parentRelativeDir.isEmpty
+            ? target.name
+            : '${target.parentRelativeDir}/${target.name}';
+        final abs = codingEditorAbsolutePath(
+          tabPath: rel,
+          folders: state.workspaceFolders,
+          workspaceRoot: state.workspaceRoot,
+        );
+        if (abs == null) {
+          return '作成先を解決できません: $rel';
+        }
+        if (io.File(abs).existsSync() || io.Directory(abs).existsSync()) {
+          return '同名のファイルまたはフォルダが既にあります: $rel';
+        }
+        return null;
+      },
+    );
+    if (rawName == null || !mounted) return;
+    final target = resolveFlowTarget(rawName);
+    if (target == null) return;
+    bloc.add(
+      CodingAssistCreateFlowFileRequested(
         parentRelativeDir: target.parentRelativeDir,
         name: target.name,
       ),
@@ -955,6 +1051,17 @@ class _LeftMenuPaneState extends State<_LeftMenuPane> {
                       tooltip: '新規ファイル',
                       onPressed: _createFile,
                       icon: const Icon(Icons.note_add_outlined, size: 18),
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 28,
+                        minHeight: 28,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '新規フロー図',
+                      onPressed: _createFlowFile,
+                      icon: const Icon(Icons.account_tree_outlined, size: 18),
                       visualDensity: VisualDensity.compact,
                       padding: EdgeInsets.zero,
                       constraints: const BoxConstraints(
@@ -1714,10 +1821,10 @@ class _FileTreeNodeTile extends StatelessWidget {
               child: InkWell(
                 onTap: () async {
                   onSelect(node.relativePath, isDirectory: false);
-                  final previewImage = codingIsPreviewImagePath(
-                    node.relativePath,
-                  );
-                  if (!node.isReadable && !previewImage) {
+                  final directOpen =
+                      codingIsPreviewImagePath(node.relativePath) ||
+                      CodingFlowFile.isFlowPath(node.relativePath);
+                  if (!node.isReadable && !directOpen) {
                     final open = await _confirmOpenUnreadableAsText(
                       context,
                       fileName: node.name,
@@ -1744,12 +1851,16 @@ class _FileTreeNodeTile extends StatelessWidget {
                               : (node.isReadable ||
                                         codingIsPreviewImagePath(
                                           node.relativePath,
+                                        ) ||
+                                        CodingFlowFile.isFlowPath(
+                                          node.relativePath,
                                         )
                                     ? null
                                     : scheme.onSurface.withValues(alpha: 0.4)),
                           fontStyle:
                               node.isReadable ||
-                                  codingIsPreviewImagePath(node.relativePath)
+                                  codingIsPreviewImagePath(node.relativePath) ||
+                                  CodingFlowFile.isFlowPath(node.relativePath)
                               ? null
                               : FontStyle.italic,
                         ),

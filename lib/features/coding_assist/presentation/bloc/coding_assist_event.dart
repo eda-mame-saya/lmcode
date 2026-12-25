@@ -729,6 +729,20 @@ final class CodingAssistCreateFileRequested extends CodingAssistEvent {
   List<Object?> get props => [parentRelativeDir, name];
 }
 
+final class CodingAssistCreateFlowFileRequested extends CodingAssistEvent {
+  const CodingAssistCreateFlowFileRequested({
+    required this.parentRelativeDir,
+    required this.name,
+  });
+
+  /// 空文字ならワークスペース直下。
+  final String parentRelativeDir;
+  final String name;
+
+  @override
+  List<Object?> get props => [parentRelativeDir, name];
+}
+
 final class CodingAssistCreateFolderRequested extends CodingAssistEvent {
   const CodingAssistCreateFolderRequested({
     required this.parentRelativeDir,

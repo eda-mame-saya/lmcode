@@ -49,6 +49,7 @@ import '../../domain/coding_auto_sleep.dart';
 import '../../domain/coding_api_context_builder.dart';
 import '../../domain/coding_context_estimator.dart';
 import '../../domain/coding_fence_parser.dart';
+import '../../domain/coding_flow_file.dart';
 import '../../domain/coding_flutter_verify_policy.dart';
 import '../../domain/coding_git.dart';
 import '../../domain/coding_harness_settings.dart';
@@ -209,6 +210,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
       _onReloadActiveTabFromDisk,
     );
     on<CodingAssistCreateFileRequested>(_onCreateFile);
+    on<CodingAssistCreateFlowFileRequested>(_onCreateFlowFile);
     on<CodingAssistCreateUntitledFileRequested>(_onCreateUntitledFile);
     on<CodingAssistCreateFolderRequested>(_onCreateFolder);
     on<CodingAssistMovePathRequested>(_onMovePath);
@@ -2626,6 +2628,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
             relativePath: wsPath,
             content: hit.content,
             dirty: true,
+            flowDiagram: CodingFlowFile.isFlowPath(wsPath),
           ),
         );
       }
@@ -2767,7 +2770,12 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
         state.copyWith(
           openTabs: [
             ...state.openTabs,
-            CodingOpenTab(relativePath: rel, content: content, dirty: dirty),
+            CodingOpenTab(
+              relativePath: rel,
+              content: content,
+              dirty: dirty,
+              flowDiagram: CodingFlowFile.isFlowPath(rel),
+            ),
           ],
           activeTabPath: rel,
           revealLine: reveal,
@@ -2866,7 +2874,12 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
               );
             }
             nextTabs.add(
-              CodingOpenTab(relativePath: rel, content: content, dirty: dirty),
+              CodingOpenTab(
+                relativePath: rel,
+                content: content,
+                dirty: dirty,
+                flowDiagram: CodingFlowFile.isFlowPath(rel),
+              ),
             );
             active = rel;
             opened++;
@@ -2884,7 +2897,11 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
           try {
             final content = await CodingTextFile.read(File(plan.absolutePath));
             nextTabs.add(
-              CodingOpenTab(relativePath: tabPath, content: content),
+              CodingOpenTab(
+                relativePath: tabPath,
+                content: content,
+                flowDiagram: CodingFlowFile.isFlowPath(tabPath),
+              ),
             );
             active = tabPath;
             opened++;
@@ -4462,6 +4479,7 @@ class CodingAssistBloc extends Bloc<CodingAssistEvent, CodingAssistState> {
   /// ファイルが無いときは null。空ファイルは空文字。
   Future<String?> _loadExistingFileText(String relativePath) async {
     final rel = relativePath.replaceAll('\\', '/');
+    if (CodingFlowFile.isFlowPath(rel)) return null;
     final open = state.openTabs
         .where((t) => t.relativePath.replaceAll('\\', '/') == rel)
         .firstOrNull;
@@ -8441,6 +8459,27 @@ $avoid$guidance
         emit(state.copyWith(errorMessage: '作成できません: パスが空です'));
         return;
       }
+      if (CodingFlowFile.isFlowPath(rel)) {
+        emit(
+          state.copyWith(
+            pendingPatches: [
+              for (final p in state.pendingPatches)
+                if (p.id == patch.id)
+                  p.copyWith(
+                    relativePath: rel,
+                    errorMessage: CodingFlowFile.agentUnsupportedMessage,
+                    omitCard: false,
+                  )
+                else
+                  p,
+            ],
+            errorMessage:
+                '作成できません: $rel\n${CodingFlowFile.agentUnsupportedMessage}',
+            agentStatusMessage: 'フロー図は Agent 対象外: $rel',
+          ),
+        );
+        return;
+      }
       if (!rel.contains('/')) {
         final sample = CodingWorkspaceKindDetect.samplesFor(
           state.index?.kind ?? CodingWorkspaceKind.generic,
@@ -8610,6 +8649,27 @@ $avoid$guidance
       if (rel.isEmpty) {
         if (auto) await _revealPatchForHuman(emit, patchId);
         emit(state.copyWith(errorMessage: '適用できません: パスが空です'));
+        return;
+      }
+      if (CodingFlowFile.isFlowPath(rel)) {
+        emit(
+          state.copyWith(
+            pendingPatches: [
+              for (final p in state.pendingPatches)
+                if (p.id == patch.id)
+                  p.copyWith(
+                    relativePath: rel,
+                    errorMessage: CodingFlowFile.agentUnsupportedMessage,
+                    omitCard: false,
+                  )
+                else
+                  p,
+            ],
+            errorMessage:
+                '適用できません: $rel\n${CodingFlowFile.agentUnsupportedMessage}',
+            agentStatusMessage: 'フロー図は Agent 対象外: $rel',
+          ),
+        );
         return;
       }
       final workingPatch = rel == patch.relativePath
@@ -9638,6 +9698,7 @@ $avoid$guidance
     };
     for (final f in event.files) {
       final rel = f.relativePath.replaceAll('\\', '/');
+      if (CodingFlowFile.isFlowPath(rel)) continue;
       // 截断は toPromptBlock 側。保持は全文（上限内）またはあらかじめ截断済み。
       byPath[rel] = CodingAttachedOpenFile(
         relativePath: rel,
@@ -10445,7 +10506,11 @@ $avoid$guidance
           openTabs: [
             for (final t in state.openTabs)
               if (t.relativePath.replaceAll('\\', '/') == rel)
-                t.copyWith(content: content, dirty: false)
+                t.copyWith(
+                  content: content,
+                  dirty: false,
+                  reloadEpoch: t.reloadEpoch + 1,
+                )
               else
                 t,
           ],
@@ -10511,10 +10576,29 @@ $avoid$guidance
     );
   }
 
+  Future<void> _onCreateFlowFile(
+    CodingAssistCreateFlowFileRequested event,
+    Emitter<CodingAssistState> emit,
+  ) async {
+    final ensured = CodingFlowFile.ensureExtension(event.name);
+    final name = _sanitizeEntryName(ensured);
+    if (name == null || !CodingFlowFile.isFlowPath(name)) {
+      emit(state.copyWith(errorMessage: 'フロー図のファイル名が不正です'));
+      return;
+    }
+    await _createEmptyFile(
+      emit,
+      parentRelativeDir: event.parentRelativeDir,
+      name: name,
+      initialContent: CodingFlowFile.emptyContent(),
+    );
+  }
+
   Future<void> _createEmptyFile(
     Emitter<CodingAssistState> emit, {
     required String parentRelativeDir,
     required String name,
+    String initialContent = '',
   }) async {
     final root = state.workspaceRoot;
     if (root == null) return;
@@ -10539,7 +10623,11 @@ $avoid$guidance
         return;
       }
       await file.parent.create(recursive: true);
-      await file.writeAsString('');
+      final isFlow = CodingFlowFile.isFlowPath(wsPath);
+      final body = initialContent.isEmpty && isFlow
+          ? CodingFlowFile.emptyContent()
+          : initialContent;
+      await file.writeAsString(body);
       // 走査対象外拡張子でもツリーに出す（明示作成したファイルは必ず載せる）。
       final scanned = await _scanWorkspace(place.rootPath);
       final index = _ensureIndexedFile(scanned, place.innerRelative);
@@ -10551,7 +10639,11 @@ $avoid$guidance
               ? state.openTabs
               : [
                   ...state.openTabs,
-                  CodingOpenTab(relativePath: wsPath, content: ''),
+                  CodingOpenTab(
+                    relativePath: wsPath,
+                    content: body,
+                    flowDiagram: isFlow,
+                  ),
                 ],
           activeTabPath: wsPath,
           bumpEditorBufferEpoch: !alreadyOpen,
@@ -10787,7 +10879,11 @@ $avoid$guidance
               relativePath: destRel + tab.relativePath.substring(source.length),
             )
           else if (!event.isDirectory && tab.relativePath == source)
-            tab.copyWith(relativePath: destRel)
+            tab.copyWith(
+              relativePath: destRel,
+              imagePreview: codingIsPreviewImagePath(destRel),
+              flowDiagram: CodingFlowFile.isFlowPath(destRel),
+            )
           else
             tab,
       ];

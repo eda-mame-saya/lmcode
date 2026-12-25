@@ -364,6 +364,8 @@ final class CodingOpenTab {
     required this.content,
     this.dirty = false,
     this.imagePreview = false,
+    this.flowDiagram = false,
+    this.reloadEpoch = 0,
   });
 
   final String relativePath;
@@ -373,17 +375,27 @@ final class CodingOpenTab {
   /// ツリーから開いた png / jpeg / jpg。本文編集と保存はしない。
   final bool imagePreview;
 
+  /// `.lmflow`。テキストエディタではなくフロー図エディタで開く。
+  final bool flowDiagram;
+
+  /// ディスクから再読込した回数（フロー図の Undo 履歴リセット等に使う）。
+  final int reloadEpoch;
+
   CodingOpenTab copyWith({
     String? relativePath,
     String? content,
     bool? dirty,
     bool? imagePreview,
+    bool? flowDiagram,
+    int? reloadEpoch,
   }) {
     return CodingOpenTab(
       relativePath: relativePath ?? this.relativePath,
       content: content ?? this.content,
       dirty: dirty ?? this.dirty,
       imagePreview: imagePreview ?? this.imagePreview,
+      flowDiagram: flowDiagram ?? this.flowDiagram,
+      reloadEpoch: reloadEpoch ?? this.reloadEpoch,
     );
   }
 }
